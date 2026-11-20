@@ -698,13 +698,23 @@ function selectedManifestFile() {
   const idColumn = elements.manifestIdColumn.value || null;
   const isRegression = elements.uploadTaskSelector.value === "regression";
   const imageColumn = isRegression ? null : elements.manifestImageColumn.value || null;
+  if (new Set(allColumns).size !== allColumns.length) {
+    throw new Error("CSV column names must be unique. Rename duplicate columns in the CSV.");
+  }
+  if (idColumn === labelColumn || imageColumn === labelColumn || (imageColumn && imageColumn === idColumn)) {
+    throw new Error("Choose different CSV columns for the label, sample ID, and image filename.");
+  }
   const excluded = new Set([labelColumn, idColumn, imageColumn].filter(Boolean));
+  const featureColumns = allColumns.filter((column) => !excluded.has(column));
+  if (!featureColumns.length) {
+    throw new Error("The CSV needs at least one model feature column besides the label and optional metadata.");
+  }
   const manifest = {
     task: isRegression ? "regression" : "classification",
     label_column: labelColumn,
     id_column: idColumn,
     image_column: imageColumn,
-    feature_columns: allColumns.filter((column) => !excluded.has(column)),
+    feature_columns: featureColumns,
     trusted_model_files: true,
     explanation_method: isRegression ? "auto" : elements.manifestExplanationMethod.value,
   };
@@ -712,7 +722,9 @@ function selectedManifestFile() {
   const width = isRegression ? 0 : Number(elements.manifestImageWidth.value);
   const channels = isRegression ? 1 : Number(elements.manifestImageChannels.value);
   if (height || width) {
-    if (!height || !width) throw new Error("Enter both image height and image width.");
+    if (!Number.isInteger(height) || height <= 0 || !Number.isInteger(width) || width <= 0) {
+      throw new Error("Enter positive whole numbers for both image height and image width.");
+    }
     manifest.image_shape = channels === 1 ? [height, width] : [height, width, channels];
   }
   if (imageColumn && !elements.imagesUpload.files[0]) {
@@ -775,8 +787,17 @@ function updateUploadReadiness() {
     elements.manifestUpload.files[0]
     || (elements.manifestLabelColumn.value && elements.manifestTrustModels.checked),
   );
+  let manifestError = null;
+  if (manifestReady && !elements.manifestUpload.files[0]) {
+    try {
+      selectedManifestFile();
+    } catch (error) {
+      manifestError = error.message;
+    }
+  }
   const selectionError = uploadSelectionError(models, elements.manifestUpload.files[0]);
-  const ready = models.length >= 2 && Boolean(dataset) && differentPair && manifestReady && !selectionError;
+  const ready = models.length >= 2 && Boolean(dataset) && differentPair
+    && manifestReady && !manifestError && !selectionError;
   elements.readinessTask.textContent = elements.uploadTaskSelector.value === "regression"
     ? "Regression"
     : "Classification";
@@ -784,7 +805,7 @@ function updateUploadReadiness() {
   elements.readinessModelCount.textContent = `${models.length} selected`;
   elements.readinessManifest.textContent = elements.manifestUpload.files[0]
     ? elements.manifestUpload.files[0].name
-    : manifestReady ? "Built from CSV columns" : "Not ready";
+    : manifestError ? "Needs attention" : manifestReady ? "Built from CSV columns" : "Not ready";
   elements.readinessBaseline.textContent = baseline ? baseline.name : "Not selected";
   elements.readinessCandidate.textContent = candidate ? candidate.name : "Not selected";
   elements.uploadReadinessStatus.textContent = ready ? "Ready to check" : "Incomplete";
@@ -796,7 +817,7 @@ function updateUploadReadiness() {
   if (!manifestReady) missing.push("a manifest or confirmed CSV column mapping");
   elements.uploadReadinessMessage.textContent = ready
     ? "Selections are complete. The next step checks every model before comparison."
-    : selectionError || `Still needed: ${missing.join(", ")}.`;
+    : selectionError || manifestError || `Still needed: ${missing.join(", ")}.`;
   updateClearUploadButtons();
 }
 
@@ -2964,11 +2985,14 @@ for (const button of document.querySelectorAll("[data-clear-upload]")) {
 }
 elements.datasetUpload.addEventListener("change", async () => {
   invalidateUploadComparison();
+  resetManifestBuilder();
+  updateUploadReadiness();
   await updateManifestBuilder();
   updateUploadReadiness();
 });
 elements.manifestUpload.addEventListener("change", async () => {
   invalidateUploadComparison();
+  updateUploadReadiness();
   const revision = state.uploadSelectionRevision;
   const file = elements.manifestUpload.files[0];
   if (file) {
