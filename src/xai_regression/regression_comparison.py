@@ -364,6 +364,12 @@ def summarize_regression_upload_models(
                 "right_worsened_count": int(np.count_nonzero(right_error > left_error)),
             })
     identifiers = frame[contract.id_column].tolist() if contract.id_column in frame else list(range(len(frame)))
+    absolute_errors = np.stack([np.abs(prediction - actual) for prediction in predictions])
+    error_spreads = np.ptp(absolute_errors, axis=0)
+    selected = sorted(
+        range(len(frame)),
+        key=lambda row: (-error_spreads[row], -np.max(absolute_errors[:, row]), row),
+    )[:30]
     sample_comparison = [
         {
             "sample_id": str(_json_value(identifiers[row])),
@@ -371,7 +377,7 @@ def summarize_regression_upload_models(
             "predictions": [float(prediction[row]) for prediction in predictions],
             "absolute_errors": [float(abs(prediction[row] - actual[row])) for prediction in predictions],
         }
-        for row in range(min(len(frame), 30))
+        for row in selected
     ]
     return {
         "task": "regression",
