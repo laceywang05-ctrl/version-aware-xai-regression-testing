@@ -1196,7 +1196,7 @@ function renderRegressionModelOverview(report) {
   renderMultiModelTable(
     elements.regressionSampleComparison,
     "Same samples · all model predictions",
-    "First 30 labelled rows. Each model cell shows prediction and absolute error; lower error is better.",
+    "Up to 30 labelled rows with the largest gap between model absolute errors. Each model cell shows prediction and absolute error; lower error is better.",
     ["Sample", "Actual", ...orderedModels.map((model) => model.filename)],
     (report.sample_comparison || []).map((item) => [item.sample_id, formatNumber(item.actual), ...orderedModels.map((model) =>
       `${formatNumber(item.predictions[model.index])} (error ${formatNumber(item.absolute_errors[model.index])})`)]),

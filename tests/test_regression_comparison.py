@@ -159,6 +159,36 @@ class RegressionComparisonTests(unittest.TestCase):
         self.assertEqual(overview["sample_comparison_total"], 4)
         self.assertEqual(overview["pairwise_error_changes"][0]["right_improved_count"], 0)
 
+    def test_overview_prioritizes_rows_with_largest_error_disagreement(self):
+        def serialized(model):
+            buffer = BytesIO()
+            joblib.dump(model, buffer)
+            return buffer.getvalue()
+
+        values = np.zeros(35)
+        candidate = values.copy()
+        candidate[34] = 10
+        manifest = json.dumps({
+            "task": "regression", "label_column": "target", "id_column": "id",
+            "feature_columns": ["x"], "trusted_model_files": True,
+        }).encode()
+        dataset = pd.DataFrame({
+            "id": [f"sample-{row}" for row in range(35)],
+            "x": range(35), "target": values,
+        })
+        overview = summarize_regression_upload_models(
+            models=[
+                ("baseline.joblib", serialized(StubRegressor(values))),
+                ("candidate.joblib", serialized(StubRegressor(candidate))),
+            ],
+            dataset=("samples.csv", dataset.to_csv(index=False).encode()),
+            manifest=manifest,
+        )
+
+        self.assertEqual(len(overview["sample_comparison"]), 30)
+        self.assertEqual(overview["sample_comparison"][0]["sample_id"], "sample-34")
+        self.assertEqual(overview["sample_comparison"][0]["absolute_errors"], [0.0, 10.0])
+
     def test_upload_validation_reports_each_regressor(self):
         features = pd.DataFrame({"x": [0.0, 1.0, 2.0]})
         labels = np.asarray([1.0, 2.0, 3.0])
