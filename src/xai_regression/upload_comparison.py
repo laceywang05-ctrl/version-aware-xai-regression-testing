@@ -587,10 +587,16 @@ def _tabular_lime_summary(
         )
         row_count = min(len(features), max_rows)
         totals = np.zeros(features.shape[1], dtype=float)
+
+        def predict_perturbations(perturbed: np.ndarray) -> np.ndarray:
+            # LIME supplies arrays, while uploaded estimators may have been fitted
+            # with named DataFrame columns and rely on their original order.
+            return predict_proba(pd.DataFrame(perturbed, columns=features.columns))
+
         for row_index in range(row_count):
             explanation = explainer.explain_instance(
                 values[row_index],
-                model.predict_proba,
+                predict_perturbations,
                 top_labels=1,
                 num_features=features.shape[1],
                 num_samples=500,
