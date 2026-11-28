@@ -1,6 +1,7 @@
 from io import BytesIO
 import json
 import unittest
+import warnings
 from zipfile import ZipFile
 
 import joblib
@@ -15,6 +16,7 @@ from xai_regression.upload_comparison import (
     _exact_mcnemar_p,
     _explanation_similarity,
     _explanation_threshold,
+    _tabular_lime_summary,
     compare_classifiers,
     compare_upload_payloads,
     explain_upload_sample,
@@ -275,6 +277,24 @@ class UploadComparisonTests(unittest.TestCase):
             {item["feature"] for item in report["feature_explanations"]["v1"]["features"]},
             {"radius", "texture"},
         )
+
+    def test_lime_preserves_feature_names_for_uploaded_models(self):
+        features = pd.DataFrame({
+            "radius": [1.0, 1.2, 1.4, 4.0, 4.2, 4.4],
+            "texture": [0.1, 0.2, 0.3, 1.0, 1.1, 1.2],
+        })
+        model = DecisionTreeClassifier(random_state=0).fit(
+            features, [0, 0, 0, 1, 1, 1],
+        )
+        with warnings.catch_warnings(record=True) as captured:
+            warnings.simplefilter("always")
+            summary = _tabular_lime_summary(model, features, max_rows=2)
+
+        self.assertTrue(summary["available"], summary["note"])
+        self.assertFalse(any(
+            "valid feature names" in str(warning.message)
+            for warning in captured
+        ))
 
     def test_comparison_reports_all_correctness_transitions(self):
         dataset = pd.DataFrame(
