@@ -535,6 +535,31 @@ class UploadComparisonTests(unittest.TestCase):
         self.assertIn("expects 2 features", result["models"][1]["message"])
         self.assertIn("provide 1", result["models"][1]["message"])
 
+    def test_upload_validation_rejects_unscorable_labels_and_invalid_probabilities(self):
+        def serialized(model):
+            buffer = BytesIO()
+            joblib.dump(model, buffer)
+            return buffer.getvalue()
+
+        manifest = json.dumps({
+            "task": "classification", "label_column": "target",
+            "feature_columns": ["x"], "trusted_model_files": True,
+        }).encode()
+        result = validate_upload_models(
+            models=[
+                ("wrong-labels.joblib", serialized(StubClassifier(["cat", "dog"]))),
+                ("bad-probabilities.joblib", serialized(StubClassifier(
+                    [0, 1], [[1.2, -0.2], [0.1, 0.9]],
+                ))),
+            ],
+            dataset=("samples.csv", b"x,target\n0,0\n1,1\n"),
+            manifest=manifest,
+        )
+
+        self.assertFalse(result["ready"])
+        self.assertIn("same classification labels", result["models"][0]["message"])
+        self.assertIn("invalid probabilities", result["models"][1]["message"])
+
     def test_upload_validation_explains_feature_order_mismatch(self):
         training = pd.DataFrame({"x": [0, 1, 2, 3], "y": [3, 2, 1, 0]})
         labels = [0, 0, 1, 1]
