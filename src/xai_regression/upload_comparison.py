@@ -1474,6 +1474,7 @@ def validate_upload_models(
     if not feature_columns:
         raise ValueError("No model feature columns were selected.")
     features = frame.loc[:, feature_columns]
+    labels = frame[contract.label_column].to_numpy()
     checks = []
     for index, (filename, payload) in enumerate(models):
         check: dict[str, Any] = {
@@ -1488,11 +1489,19 @@ def validate_upload_models(
             prediction = np.asarray(model.predict(features))
             if prediction.shape != (len(frame),):
                 raise ValueError("predict() did not return one value per dataset row.")
+            try:
+                f1_score(labels, prediction, average="macro", zero_division=0)
+            except ValueError as error:
+                raise ValueError(
+                    "Predicted classes cannot be scored against the dataset labels. "
+                    "Check that both use the same classification labels."
+                ) from error
+            calibration = _calibration_summary(model, features, prediction, labels)
             check.update(
                 {
                     "compatible": True,
                     "model_type": type(model).__name__,
-                    "supports_confidence": callable(getattr(model, "predict_proba", None)),
+                    "supports_confidence": calibration["supports_confidence"],
                     "message": "Ready for comparison.",
                 }
             )
