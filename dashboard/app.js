@@ -15,6 +15,7 @@ const state = {
   regressionComparison: null,
   regressionOverview: null,
   uploadSelectionRevision: 0,
+  uploadedManifestCheck: null,
 };
 
 const elements = {
@@ -737,6 +738,43 @@ function selectedManifestFile() {
   );
 }
 
+function currentUploadedManifestError() {
+  const file = elements.manifestUpload.files[0];
+  if (!file) return null;
+  const check = state.uploadedManifestCheck;
+  if (!check || check.file !== file || check.status === "reading") {
+    return "Reading uploaded manifest. Please wait.";
+  }
+  if (check.error) return check.error;
+  const manifest = check.value;
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+    return "Manifest root must be a JSON object.";
+  }
+  const task = elements.uploadTaskSelector.value;
+  if (manifest.task !== task) {
+    return `Manifest task must be ${task} for the selected prediction task.`;
+  }
+  if (typeof manifest.label_column !== "string" || !manifest.label_column.trim()) {
+    return "Manifest requires a non-empty label_column.";
+  }
+  if (manifest.trusted_model_files !== true) {
+    return "Set trusted_model_files to true only for model files you trust.";
+  }
+  if (manifest.feature_columns !== undefined && manifest.feature_columns !== null) {
+    const features = manifest.feature_columns;
+    if (!Array.isArray(features) || !features.length) {
+      return "feature_columns must be a non-empty JSON list.";
+    }
+    if (new Set(features).size !== features.length) {
+      return "feature_columns cannot contain duplicates.";
+    }
+  }
+  if (task === "classification" && manifest.image_column && !elements.imagesUpload.files[0]) {
+    return "Upload the image ZIP or remove image_column from the manifest.";
+  }
+  return null;
+}
+
 function invalidateUploadComparison() {
   state.uploadSelectionRevision += 1;
   const hadResult = Boolean(
@@ -788,7 +826,9 @@ function updateUploadReadiness() {
     || (elements.manifestLabelColumn.value && elements.manifestTrustModels.checked),
   );
   let manifestError = null;
-  if (manifestReady && !elements.manifestUpload.files[0]) {
+  if (elements.manifestUpload.files[0]) {
+    manifestError = currentUploadedManifestError();
+  } else if (manifestReady) {
     try {
       selectedManifestFile();
     } catch (error) {
@@ -804,7 +844,7 @@ function updateUploadReadiness() {
   elements.readinessDataset.textContent = dataset ? dataset.name : "Not selected";
   elements.readinessModelCount.textContent = `${models.length} selected`;
   elements.readinessManifest.textContent = elements.manifestUpload.files[0]
-    ? elements.manifestUpload.files[0].name
+    ? manifestError ? "Needs attention" : elements.manifestUpload.files[0].name
     : manifestError ? "Needs attention" : manifestReady ? "Built from CSV columns" : "Not ready";
   elements.readinessBaseline.textContent = baseline ? baseline.name : "Not selected";
   elements.readinessCandidate.textContent = candidate ? candidate.name : "Not selected";
@@ -2976,6 +3016,7 @@ for (const button of document.querySelectorAll("[data-clear-upload]")) {
     invalidateUploadComparison();
     input.value = "";
     if (input === elements.datasetUpload) resetManifestBuilder();
+    if (input === elements.manifestUpload) state.uploadedManifestCheck = null;
     if ([elements.modelV1Upload, elements.modelV2Upload, elements.additionalModelsUpload].includes(input)) {
       updateModelSelectors();
     } else {
@@ -2992,19 +3033,23 @@ elements.datasetUpload.addEventListener("change", async () => {
 });
 elements.manifestUpload.addEventListener("change", async () => {
   invalidateUploadComparison();
-  updateUploadReadiness();
-  const revision = state.uploadSelectionRevision;
   const file = elements.manifestUpload.files[0];
-  if (file) {
-    try {
-      const manifest = JSON.parse(await file.text());
-      if (revision !== state.uploadSelectionRevision) return;
-      const method = String(manifest.explanation_method || "auto").toLowerCase();
-      if ([...elements.manifestExplanationMethod.options].some((option) => option.value === method)) {
-        elements.manifestExplanationMethod.value = method;
-      }
-    } catch (error) {
-      // Server-side validation will provide the complete manifest error message.
+  state.uploadedManifestCheck = file ? { file, status: "reading" } : null;
+  updateUploadReadiness();
+  if (!file) return;
+  let manifest = null;
+  let error = null;
+  try {
+    manifest = JSON.parse(await file.text());
+  } catch (readError) {
+    error = "Manifest must be valid JSON.";
+  }
+  if (elements.manifestUpload.files[0] !== file) return;
+  state.uploadedManifestCheck = { file, status: "checked", value: manifest, error };
+  if (!error && manifest && typeof manifest === "object" && !Array.isArray(manifest)) {
+    const method = String(manifest.explanation_method || "auto").toLowerCase();
+    if ([...elements.manifestExplanationMethod.options].some((option) => option.value === method)) {
+      elements.manifestExplanationMethod.value = method;
     }
   }
   updateUploadReadiness();
@@ -3074,6 +3119,8 @@ elements.uploadForm.addEventListener("submit", async (event) => {
   }
   let manifestFile;
   try {
+    const manifestError = currentUploadedManifestError();
+    if (manifestError) throw new Error(manifestError);
     manifestFile = selectedManifestFile();
     const selectionError = uploadSelectionError(models, manifestFile);
     if (selectionError) throw new Error(selectionError);
