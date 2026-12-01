@@ -264,17 +264,17 @@
               <label>Labelled dataset (.csv)<input name="dataset" type="file" accept=".csv" required /></label>
               <label>Manifest (.json)<input name="manifest" type="file" accept=".json" required /></label>
               <label>First trusted model (.joblib)<input name="model" type="file" accept=".joblib" required /></label>
-              <label>Earlier model versions, V2 onward (optional)<input id="project-history-files" type="file" accept=".joblib" multiple /><small>Choose up to 19 models, then check their order below before saving.</small></label>
+              <label>Earlier model versions, V2 onward (optional)<input id="project-history-files" type="file" accept=".joblib" multiple /><small>Check their order below before saving. The local upload limit is 200 MB per request.</small></label>
               <div id="project-history-order" class="project-history-order" aria-live="polite"></div>
               <label>Sample images (.zip, optional)<input name="images" type="file" accept=".zip" /></label>
               <label class="project-trust"><input id="project-trust" name="trusted" type="checkbox" required /> I trust these local model files.</label>
-              <button type="submit" class="primary-action">Create project and evaluate V1</button>
+              <button type="submit" class="primary-action">Create project and evaluate versions</button>
             </form>
           </details>
           <div id="project-detail" hidden>
             <p id="project-context" class="table-note"></p>
             <div id="project-timeline" class="project-timeline" aria-label="Saved model versions"></div>
-            <form id="add-version-form" class="project-version-form"><label>Upload the next trusted model only<input name="model" type="file" accept=".joblib" required /></label><label class="project-trust"><input id="version-trust" name="trusted" type="checkbox" required /> I trust this local model file.</label><button type="submit" class="primary-action">Evaluate and save new version</button></form>
+            <form id="add-version-form" class="project-version-form"><label>Upload one or more new trusted models<input id="project-new-models" type="file" accept=".joblib" multiple required /><small>Check their version order below. The last becomes the newest version.</small></label><div id="project-new-model-order" class="project-history-order" aria-live="polite"></div><label class="project-trust"><input id="version-trust" name="trusted" type="checkbox" required /> I trust these local model files.</label><button type="submit" class="primary-action">Evaluate and save new versions</button></form>
             <button id="compare-project-versions" type="button" class="secondary-action">Compare saved versions</button>
             <div id="project-comparison" class="project-comparison" hidden></div>
           </div>
@@ -831,6 +831,6 @@
       <span>Local processing · Saved projects remain on this computer</span>
     </footer>
     <script src="app.js?v=20261116-1" defer></script>
-    <script src="projects.js?v=20261201-3" defer></script>
+    <script src="projects.js?v=20261201-4" defer></script>
   </body>
 </html>

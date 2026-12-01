@@ -88,7 +88,7 @@ class ProjectStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "earlier version"):
             self.store.compare_pair(project["id"], 2)
 
-    def test_imports_ordered_history_then_adds_only_next_model(self):
+    def test_imports_ordered_history_then_adds_next_model(self):
         baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
         candidate = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
         project = self.store.create_project(
@@ -102,6 +102,36 @@ class ProjectStoreTests(unittest.TestCase):
         reopened = ProjectStore(self.root)
         self.assertEqual(len(reopened.compare(project["id"])["comparisons"]), 3)
         self.assertEqual(reopened.compare_pair(project["id"], 3)["summary"]["improved"], 4)
+
+    def test_adds_multiple_versions_and_compares_last_with_all_earlier(self):
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        candidate = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Batch", task="classification", dataset=self.dataset, manifest=self.manifest, model=("v1.joblib", model_bytes(baseline)))
+        updated = self.store.add_versions(project["id"], [
+            ("v2.joblib", model_bytes(candidate)),
+            ("v3.joblib", model_bytes(baseline)),
+            ("v4.joblib", model_bytes(candidate)),
+        ])
+        self.assertEqual([item["filename"] for item in updated["versions"]], ["v1.joblib", "v2.joblib", "v3.joblib", "v4.joblib"])
+        report = ProjectStore(self.root).compare(project["id"])
+        self.assertEqual(report["target_version"], 4)
+        self.assertEqual(len(report["comparisons"]), 3)
+        self.assertEqual([item["improved"] for item in report["comparisons"]], [4, 0, 4])
+
+    def test_incompatible_model_rolls_back_entire_new_batch(self):
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        candidate = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        incompatible = DummyClassifier(strategy="most_frequent").fit(pd.DataFrame({"a": [0, 1], "b": [0, 1]}), [0, 1])
+        project = self.store.create_project(name="Batch", task="classification", dataset=self.dataset, manifest=self.manifest, model=("v1.joblib", model_bytes(baseline)))
+        with self.assertRaisesRegex(ValueError, "expects 2 features"):
+            self.store.add_versions(project["id"], [
+                ("v2.joblib", model_bytes(candidate)),
+                ("bad.joblib", model_bytes(incompatible)),
+            ])
+        self.assertEqual(len(self.store.get_project(project["id"])["versions"]), 1)
+        self.assertFalse((self.root / project["id"] / "v2.joblib").exists())
+        with self.assertRaisesRegex(ValueError, "at least one model"):
+            self.store.add_versions(project["id"], [])
 
     def test_failed_history_import_leaves_no_partial_project(self):
         baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
