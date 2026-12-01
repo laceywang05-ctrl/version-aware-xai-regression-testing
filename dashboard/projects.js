@@ -86,8 +86,9 @@
     pairBox.append(node("h4", "", `V${report.target_version} versus earlier versions`));
     const pairTable = node("table", "comparison-table");
     const pairHead = node("tr");
-    (project.task === "classification" ? ["Earlier version", "Accuracy change", "Wrong → correct", "Correct → wrong"] : ["Earlier version", "MAE change (negative is better)"]).forEach((label) => pairHead.append(node("th", "", label)));
+    (project.task === "classification" ? ["Earlier version", "Accuracy change", "Wrong → correct", "Correct → wrong", "Detail"] : ["Earlier version", "MAE change (negative is better)", "Detail"]).forEach((label) => pairHead.append(node("th", "", label)));
     pairTable.append(pairHead);
+    const pairDetail = node("div", "project-pair-detail");
     report.comparisons.forEach((item) => {
       const row = node("tr");
       row.append(node("td", "", `V${item.against_version}`));
@@ -98,11 +99,25 @@
       } else {
         row.append(node("td", item.mae_change < 0 ? "project-gain" : item.mae_change > 0 ? "project-loss" : "", item.mae_change.toFixed(3)));
       }
+      const action = node("button", "secondary-action", `Inspect V${item.against_version}`);
+      action.type = "button";
+      action.addEventListener("click", async () => {
+        action.disabled = true;
+        pairDetail.replaceChildren(node("p", "table-note", "Loading this version pair…"));
+        try {
+          const detailReport = await request(`/api/projects/${project.id}/pair?against=${item.against_version}`);
+          if (selected?.id === project.id) renderPairDetail(pairDetail, detailReport);
+        } catch (error) { pairDetail.replaceChildren(node("p", "project-loss", error.message)); }
+        finally { action.disabled = false; }
+      });
+      const actionCell = node("td");
+      actionCell.append(action);
+      row.append(actionCell);
       pairTable.append(row);
     });
     const pairScroll = node("div", "table-scroll");
     pairScroll.append(pairTable);
-    pairBox.append(pairScroll);
+    pairBox.append(pairScroll, pairDetail);
     comparison.append(pairBox);
     if (project.task === "classification") {
       const classBox = node("div", "project-class-results");
@@ -144,6 +159,60 @@
     comparison.append(sampleBox);
     comparison.hidden = false;
     comparison.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function renderPairDetail(container, report) {
+    container.replaceChildren();
+    const oldVersion = report.against_version;
+    const newVersion = report.target_version;
+    container.append(node("h4", "", `V${oldVersion.number} (${oldVersion.filename}) → V${newVersion.number} (${newVersion.filename})`));
+    const summary = report.summary;
+    container.append(node("p", "table-note", report.task === "classification"
+      ? `${summary.improved} wrong → correct · ${summary.regressed} correct → wrong · ${(summary.prediction_agreement * 100).toFixed(1)}% prediction agreement`
+      : `${summary.improved} samples improved · ${summary.regressed} samples worsened`));
+    if (report.class_changes.length) {
+      const classTable = node("table", "comparison-table");
+      const header = node("tr");
+      ["Class", "Samples", "Earlier accuracy", "New accuracy", "Change"].forEach((label) => header.append(node("th", "", label)));
+      classTable.append(header);
+      report.class_changes.forEach((item) => {
+        const row = node("tr");
+        const delta = item.change * 100;
+        row.append(node("td", "", item.label), node("td", "", String(item.count)),
+          node("td", "", `${(item.old_accuracy * 100).toFixed(1)}%`),
+          node("td", "", `${(item.new_accuracy * 100).toFixed(1)}%`),
+          node("td", delta > 0 ? "project-gain" : delta < 0 ? "project-loss" : "", `${delta > 0 ? "+" : ""}${delta.toFixed(1)} pp`));
+        classTable.append(row);
+      });
+      const scroll = node("div", "table-scroll");
+      scroll.append(classTable);
+      container.append(scroll);
+    }
+    container.append(node("h5", "", "Changed samples"));
+    container.append(node("p", "table-note", `Showing ${report.sample_changes.length} of ${report.sample_change_total} changed samples.`));
+    const sampleTable = node("table", "comparison-table");
+    const header = node("tr");
+    (report.task === "classification"
+      ? ["Sample", "Actual", `V${oldVersion.number}`, `V${newVersion.number}`, "Transition"]
+      : ["Sample", "Actual", `V${oldVersion.number} prediction`, `V${newVersion.number} prediction`, "Absolute error change"])
+      .forEach((label) => header.append(node("th", "", label)));
+    sampleTable.append(header);
+    report.sample_changes.forEach((item) => {
+      const row = node("tr");
+      row.append(node("td", "", item.sample_id), node("td", "", String(item.actual)),
+        node("td", "", String(item.old_prediction)), node("td", "", String(item.new_prediction)));
+      if (report.task === "classification") {
+        const labels = { wrong_to_correct: "Wrong → correct", correct_to_wrong: "Correct → wrong", changed_same_correctness: "Prediction changed" };
+        row.append(node("td", item.transition === "wrong_to_correct" ? "project-gain" : item.transition === "correct_to_wrong" ? "project-loss" : "", labels[item.transition]));
+      } else {
+        row.append(node("td", item.error_change < 0 ? "project-gain" : "project-loss", item.error_change.toFixed(3)));
+      }
+      sampleTable.append(row);
+    });
+    const scroll = node("div", "table-scroll");
+    scroll.append(sampleTable);
+    container.append(scroll);
+    container.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   picker.addEventListener("change", async () => {

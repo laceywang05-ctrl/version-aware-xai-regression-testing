@@ -216,3 +216,72 @@ class ProjectStore:
             comparisons = [{"against_version": version["number"], "mae_change": versions[target - 1]["metrics"]["mae"] - version["metrics"]["mae"]} for version in versions if version["number"] != target]
             persistent_weak_classes = []
         return {"project": metadata, "target_version": target, "comparisons": comparisons, "class_trends": class_trends, "persistent_weak_classes": persistent_weak_classes, "sample_change_total": len(sample_changes), "sample_changes": sample_changes[:100]}
+
+    def compare_pair(self, project_id: str, against: int, target: int | None = None) -> dict:
+        """Inspect one earlier version against the selected later version."""
+        metadata = self.get_project(project_id)
+        versions = metadata["versions"]
+        if target is None:
+            target = len(versions)
+        if not 1 <= against < target <= len(versions):
+            raise ValueError("Choose an earlier version and a later target version.")
+        directory = self._directory(project_id)
+        old_rows = json.loads((directory / f"v{against}_predictions.json").read_text(encoding="utf-8"))["rows"]
+        new_rows = json.loads((directory / f"v{target}_predictions.json").read_text(encoding="utf-8"))["rows"]
+        if len(old_rows) != len(new_rows) or any(
+            old["sample_id"] != new["sample_id"] or old["actual"] != new["actual"]
+            for old, new in zip(old_rows, new_rows)
+        ):
+            raise ValueError("Saved version predictions are not aligned to the project dataset.")
+
+        samples = []
+        if metadata["task"] == "classification":
+            class_changes = []
+            if len(versions[against - 1]["class_metrics"]) != len(versions[target - 1]["class_metrics"]):
+                raise ValueError("Saved class summaries are not aligned.")
+            for old_class, new_class in zip(versions[against - 1]["class_metrics"], versions[target - 1]["class_metrics"]):
+                if old_class["label"] != new_class["label"] or old_class["count"] != new_class["count"]:
+                    raise ValueError("Saved class summaries are not aligned.")
+                class_changes.append({
+                    "label": old_class["label"], "count": old_class["count"],
+                    "old_accuracy": old_class["accuracy"], "new_accuracy": new_class["accuracy"],
+                    "change": new_class["accuracy"] - old_class["accuracy"],
+                })
+            improved = regressed = agreement = 0
+            for old, new in zip(old_rows, new_rows):
+                old_correct = old["prediction"] == old["actual"]
+                new_correct = new["prediction"] == new["actual"]
+                improved += not old_correct and new_correct
+                regressed += old_correct and not new_correct
+                agreement += old["prediction"] == new["prediction"]
+                if old["prediction"] != new["prediction"]:
+                    samples.append({
+                        "sample_id": old["sample_id"], "actual": old["actual"],
+                        "old_prediction": old["prediction"], "new_prediction": new["prediction"],
+                        "transition": "wrong_to_correct" if not old_correct and new_correct else
+                        "correct_to_wrong" if old_correct and not new_correct else "changed_same_correctness",
+                    })
+            summary = {"improved": improved, "regressed": regressed, "prediction_agreement": agreement / len(old_rows)}
+        else:
+            class_changes = []
+            improved = regressed = 0
+            for old, new in zip(old_rows, new_rows):
+                old_error = abs(old["prediction"] - old["actual"])
+                new_error = abs(new["prediction"] - new["actual"])
+                change = new_error - old_error
+                improved += change < 0
+                regressed += change > 0
+                if change:
+                    samples.append({
+                        "sample_id": old["sample_id"], "actual": old["actual"],
+                        "old_prediction": old["prediction"], "new_prediction": new["prediction"],
+                        "old_error": old_error, "new_error": new_error, "error_change": change,
+                    })
+            samples.sort(key=lambda item: abs(item["error_change"]), reverse=True)
+            summary = {"improved": improved, "regressed": regressed}
+        return {
+            "task": metadata["task"], "against_version": versions[against - 1],
+            "target_version": versions[target - 1], "summary": summary,
+            "class_changes": class_changes, "sample_change_total": len(samples),
+            "sample_changes": samples[:100],
+        }

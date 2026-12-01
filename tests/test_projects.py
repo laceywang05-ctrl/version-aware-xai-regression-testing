@@ -73,6 +73,21 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertTrue(all(item["improved"] == 4 and item["regressed"] == 0 for item in report["comparisons"]))
         self.assertEqual(len(report["class_trends"]["1"]), 10)
 
+    def test_pair_detail_reads_saved_classification_predictions(self):
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        candidate = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Pair", task="classification", dataset=self.dataset, manifest=self.manifest, model=("baseline.joblib", model_bytes(baseline)))
+        self.store.add_version(project["id"], ("tree.joblib", model_bytes(candidate)))
+        result = ProjectStore(self.root).compare_pair(project["id"], 1)
+        self.assertEqual(result["against_version"]["filename"], "baseline.joblib")
+        self.assertEqual(result["target_version"]["filename"], "tree.joblib")
+        self.assertEqual(result["summary"], {"improved": 4, "regressed": 0, "prediction_agreement": 0.5})
+        self.assertEqual(result["class_changes"][1]["change"], 1.0)
+        self.assertEqual(result["sample_change_total"], 4)
+        self.assertEqual(result["sample_changes"][0]["transition"], "wrong_to_correct")
+        with self.assertRaisesRegex(ValueError, "earlier version"):
+            self.store.compare_pair(project["id"], 2)
+
     def test_regression_timeline_uses_saved_dataset(self):
         frame = pd.DataFrame({"sample_id": ["a", "b", "c"], "x": [1, 2, 3], "target": [2.0, 3.0, 4.0]})
         manifest = json.dumps({"task": "regression", "label_column": "target", "id_column": "sample_id", "feature_columns": ["x"], "trusted_model_files": True}).encode()
@@ -80,6 +95,13 @@ class ProjectStoreTests(unittest.TestCase):
         project = self.store.create_project(name="Regression", task="regression", dataset=("data.csv", frame.to_csv(index=False).encode()), manifest=manifest, model=("mean.joblib", model_bytes(model)))
         self.assertEqual(project["versions"][0]["metrics"]["mae"], 2 / 3)
         self.assertEqual(self.store.compare(project["id"])["sample_changes"][0]["sample_id"], "a")
+        improved = DummyRegressor(strategy="constant", constant=4.0).fit(frame[["x"]], frame["target"])
+        self.store.add_version(project["id"], ("constant.joblib", model_bytes(improved)))
+        detail = ProjectStore(self.root).compare_pair(project["id"], 1)
+        self.assertEqual(detail["summary"], {"improved": 1, "regressed": 2})
+        self.assertEqual(detail["sample_change_total"], 3)
+        self.assertEqual(detail["sample_changes"][0]["sample_id"], "a")
+        self.assertEqual(detail["sample_changes"][0]["error_change"], 1.0)
 
 
 if __name__ == "__main__":
