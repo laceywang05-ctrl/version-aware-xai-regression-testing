@@ -265,6 +265,45 @@
       const scroll = node("div", "table-scroll");
       scroll.append(table);
       baselineResults.append(scroll);
+      if (project.task === "classification") {
+        const laterVersions = versions.filter((version) => version.number > baseline.number);
+        const heatmap = node("section", "project-class-heatmap");
+        heatmap.append(node("h4", "", "Class accuracy change from this baseline"));
+        heatmap.append(node("p", "table-note", "Each cell shows the change in percentage points on the same saved samples. Green improved; orange regressed. These are descriptive differences, not significance tests."));
+        const classTable = node("table", "comparison-table");
+        const classHead = node("tr");
+        ["Actual class", ...laterVersions.map((version) => `V${version.number}`)].forEach((label) => {
+          const heading = node("th", "", label);
+          heading.scope = "col";
+          classHead.append(heading);
+        });
+        classTable.append(classHead);
+        Object.entries(report.class_trends).forEach(([label, points]) => {
+          const reference = points.find((point) => point.version === baseline.number);
+          if (!reference) return;
+          const row = node("tr");
+          const rowHeading = node("th", "", label);
+          rowHeading.scope = "row";
+          row.append(rowHeading);
+          laterVersions.forEach((version) => {
+            const point = points.find((entry) => entry.version === version.number);
+            if (!point) {
+              row.append(node("td", "", "—"));
+              return;
+            }
+            const delta = (point.accuracy - reference.accuracy) * 100;
+            const rounded = Number(delta.toFixed(1));
+            const cell = node("td", rounded > 0 ? "project-heat-gain" : rounded < 0 ? "project-heat-loss" : "project-heat-even", `${rounded > 0 ? "+" : ""}${rounded.toFixed(1)} pp`);
+            cell.title = `${label}: V${baseline.number} ${(reference.accuracy * 100).toFixed(1)}% → V${version.number} ${(point.accuracy * 100).toFixed(1)}% (${point.count} samples)`;
+            row.append(cell);
+          });
+          classTable.append(row);
+        });
+        const classScroll = node("div", "table-scroll");
+        classScroll.append(classTable);
+        heatmap.append(classScroll);
+        baselineResults.append(heatmap);
+      }
     };
     baselineSelect.addEventListener("change", drawBaseline);
     drawBaseline();

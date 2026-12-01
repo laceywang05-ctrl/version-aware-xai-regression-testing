@@ -40,6 +40,14 @@
 .project-baseline-panel { margin:1.5rem 0; padding:1rem; border:1px solid #d5e3e8; border-radius:.8rem; background:#f8fbfc; }
 .project-baseline-panel summary { cursor:pointer; font-weight:800; }
 .project-baseline-panel .project-class-picker { margin:1rem 0; }
+.project-class-heatmap { margin-top:1.5rem; }
+.project-class-heatmap h4 { margin-bottom:.4rem; }
+.project-class-heatmap .comparison-table { width:max-content; min-width:100%; }
+.project-class-heatmap .comparison-table th:first-child { position:sticky; left:0; z-index:1; min-width:9rem; background:#f8fbfc; }
+.project-class-heatmap .comparison-table td { min-width:7rem; text-align:center; white-space:nowrap; font-weight:800; }
+.project-heat-gain { background:#e3f3ed; color:#176b53; }
+.project-heat-loss { background:#fff0e7; color:#a7441d; }
+.project-heat-even { background:#edf2f4; color:#49626d; }
 .project-class-results, .project-samples { margin-top:1.5rem; }
 .project-pair-detail { margin-top:1.25rem; padding:1rem; border:1px solid #cddfe4; border-radius:.9rem; background:#f8fbfc; }
 .project-pair-detail:empty { display:none; }
