@@ -122,6 +122,7 @@
     for (const version of project.versions) {
       const card = node("article", "project-version");
       card.append(node("strong", "", `V${version.number} · ${version.filename}`));
+      if (version.number === (project.baseline_version || 1)) card.append(node("span", "project-baseline-badge", "Saved baseline"));
       card.append(node("span", "", new Date(version.created_at).toLocaleString()));
       card.append(node("b", "", metric(version, project.task)));
       timeline.append(card);
@@ -233,8 +234,12 @@
       option.value = String(version.number);
       baselineSelect.append(option);
     });
+    baselineSelect.value = String(project.baseline_version || 1);
     baselinePicker.append(baselineSelect);
     baselinePanel.append(baselinePicker);
+    const baselineMessage = node("p", "table-note", `Saved baseline: V${baselineSelect.value}. Changing the selection saves it for this project.`);
+    baselineMessage.setAttribute("role", "status");
+    baselinePanel.append(baselineMessage);
     const baselineResults = node("div", "");
     const drawBaseline = () => {
       baselineResults.replaceChildren();
@@ -305,7 +310,29 @@
         baselineResults.append(heatmap);
       }
     };
-    baselineSelect.addEventListener("change", drawBaseline);
+    baselineSelect.addEventListener("change", async () => {
+      const previous = String(project.baseline_version || 1);
+      baselineSelect.disabled = true;
+      baselineMessage.textContent = "Saving baseline…";
+      try {
+        const form = new FormData();
+        form.append("version", baselineSelect.value);
+        const updated = await request(`/api/projects/${project.id}/baseline`, { method: "POST", body: form });
+        project.baseline_version = updated.baseline_version;
+        if (selected?.id === project.id) {
+          selected.baseline_version = updated.baseline_version;
+          timeline.querySelectorAll(".project-version").forEach((card, index) => {
+            card.querySelector(".project-baseline-badge")?.remove();
+            if (versions[index].number === updated.baseline_version) card.insertBefore(node("span", "project-baseline-badge", "Saved baseline"), card.children[1]);
+          });
+        }
+        baselineMessage.textContent = `Saved baseline: V${updated.baseline_version}. New versions will continue to use this reference.`;
+        drawBaseline();
+      } catch (error) {
+        baselineSelect.value = previous;
+        baselineMessage.textContent = `Could not save baseline: ${error.message}`;
+      } finally { baselineSelect.disabled = false; }
+    });
     drawBaseline();
     baselinePanel.append(baselineResults);
     comparison.append(baselinePanel);

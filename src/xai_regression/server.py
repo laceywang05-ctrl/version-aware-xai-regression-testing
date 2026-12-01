@@ -181,6 +181,9 @@ def _handler_class(
             elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "versions":
                 project_id = segments[2]
                 project_operation = "version"
+            elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "baseline":
+                project_id = segments[2]
+                project_operation = "baseline"
             if route not in {
                 CLASSIFICATION_COMPARE_ROUTE,
                 CLASSIFICATION_EXPLANATION_ROUTE,
@@ -202,6 +205,15 @@ def _handler_class(
                     self.headers.get("Content-Type", ""),
                     self.rfile.read(length),
                 )
+                if project_operation == "baseline":
+                    if "version" not in fields:
+                        raise ValueError("Choose a baseline version.")
+                    try:
+                        version = int(fields["version"][1].decode("ascii"))
+                    except (UnicodeDecodeError, ValueError) as error:
+                        raise ValueError("Baseline version must be an integer.") from error
+                    self._send_json(200, project_store.set_baseline(project_id, version))
+                    return
                 if project_operation == "create":
                     required = {"name", "task", "dataset", "manifest", "model"}
                     missing = sorted(required - fields.keys())
