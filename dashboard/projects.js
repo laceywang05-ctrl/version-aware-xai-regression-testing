@@ -36,6 +36,48 @@
     return task === "regression" ? `MAE ${result.toFixed(3)}` : `Accuracy ${result.toFixed(1)}%`;
   }
 
+  function svgNode(tag, attributes = {}, value) {
+    const item = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    Object.entries(attributes).forEach(([name, entry]) => item.setAttribute(name, String(entry)));
+    if (value !== undefined) item.textContent = value;
+    return item;
+  }
+
+  function renderTrendLine(versions, values, { label, unit, higherIsBetter }) {
+    const width = Math.max(720, versions.length * 58);
+    const height = 230;
+    const left = 64, right = width - 24, top = 24, bottom = height - 43;
+    const minimum = Math.min(...values), maximum = Math.max(...values);
+    const padding = Math.max((maximum - minimum) * .25, unit === "%" ? 2 : Math.max(maximum * .05, .01));
+    const low = Math.max(0, minimum - padding);
+    const high = unit === "%" ? Math.min(100, maximum + padding) : maximum + padding;
+    const span = high > low ? high - low : 1;
+    const x = (index) => left + (index * (right - left)) / (versions.length - 1);
+    const y = (value) => bottom - ((value - low) / span) * (bottom - top);
+    const format = (value) => `${value.toFixed(unit === "%" ? 1 : 3)}${unit}`;
+    const wrapper = node("div", "project-line-chart");
+    wrapper.append(node("h4", "", `${label} by saved version · ${higherIsBetter ? "higher" : "lower"} is better`));
+    const scroll = node("div", "project-line-scroll");
+    const svg = svgNode("svg", { viewBox: `0 0 ${width} ${height}`, width, height, role: "img", "aria-label": `${label} from ${versions.map((version, index) => `V${version.number} ${format(values[index])}`).join(", ")}` });
+    for (let tick = 0; tick <= 4; tick++) {
+      const value = low + (span * tick) / 4;
+      const position = y(value);
+      svg.append(svgNode("line", { x1: left, y1: position, x2: right, y2: position, class: "project-line-grid" }));
+      svg.append(svgNode("text", { x: left - 9, y: position + 4, "text-anchor": "end", class: "project-line-label" }, format(value)));
+    }
+    const points = values.map((value, index) => `${x(index)},${y(value)}`).join(" ");
+    svg.append(svgNode("polyline", { points, class: "project-line-path" }));
+    versions.forEach((version, index) => {
+      const circle = svgNode("circle", { cx: x(index), cy: y(values[index]), r: 6, class: index === versions.length - 1 ? "project-line-point project-line-latest" : "project-line-point" });
+      circle.append(svgNode("title", {}, `V${version.number} ${version.filename}: ${format(values[index])}`));
+      svg.append(circle);
+      svg.append(svgNode("text", { x: x(index), y: height - 14, "text-anchor": "middle", class: "project-line-label" }, `V${version.number}`));
+    });
+    scroll.append(svg);
+    wrapper.append(scroll);
+    return wrapper;
+  }
+
   function renderFileOrder(files, container, startNumber) {
     container.replaceChildren();
     files.forEach((file, index) => {
@@ -108,20 +150,12 @@
     comparison.replaceChildren();
     comparison.append(node("h3", "", `${project.name}: V1–V${versions.length} comparison`));
     comparison.append(node("p", "table-note", "All versions were evaluated on this project's same saved labelled samples."));
-    const chart = node("div", "project-trend");
     const values = versions.map((version) => project.task === "regression" ? version.metrics.mae : version.metrics.accuracy * 100);
-    const maximum = project.task === "regression" ? Math.max(...values, 1) : 100;
-    versions.forEach((version, index) => {
-      const row = node("div", "project-trend-row");
-      row.append(node("span", "", `V${version.number}`));
-      const track = node("div", "project-trend-track");
-      const bar = node("div", "project-trend-bar");
-      bar.style.width = `${(values[index] / maximum) * 100}%`;
-      track.append(bar);
-      row.append(track, node("b", "", metric(version, project.task)));
-      chart.append(row);
-    });
-    comparison.append(chart);
+    comparison.append(renderTrendLine(versions, values, {
+      label: project.task === "regression" ? "MAE" : "Accuracy",
+      unit: project.task === "regression" ? "" : "%",
+      higherIsBetter: project.task === "classification",
+    }));
     const pairBox = node("div", "project-pair-results");
     pairBox.append(node("h4", "", `V${report.target_version} versus earlier versions`));
     const pairTable = node("table", "comparison-table");
@@ -157,6 +191,22 @@
       const classBox = node("div", "project-class-results");
       classBox.append(node("h4", "", "Class accuracy over time"));
       if (report.persistent_weak_classes.length) classBox.append(node("p", "project-loss", `Below 80% in every version: ${report.persistent_weak_classes.join(", ")}`));
+      const classPicker = node("label", "project-class-picker", "Show trend for actual class");
+      const classSelect = node("select", "");
+      const classNames = Object.keys(report.class_trends);
+      classNames.forEach((name) => { const option = node("option", "", name); option.value = name; classSelect.append(option); });
+      classPicker.append(classSelect);
+      classBox.append(classPicker);
+      const classChart = node("div", "");
+      const drawClass = () => {
+        const points = report.class_trends[classSelect.value];
+        classChart.replaceChildren(renderTrendLine(versions, points.map((point) => point.accuracy * 100), {
+          label: `${classSelect.value} accuracy (${points[0].count} samples)`, unit: "%", higherIsBetter: true,
+        }));
+      };
+      classSelect.addEventListener("change", drawClass);
+      if (classNames.length) drawClass();
+      classBox.append(classChart);
       const table = node("table", "comparison-table");
       const header = node("tr");
       ["Class", ...versions.map((version) => `V${version.number}`), "V1 → latest"].forEach((label) => header.append(node("th", "", label)));
