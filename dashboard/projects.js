@@ -187,8 +187,14 @@
     laterLabel.append(laterSelect);
     const inspectPair = node("button", "secondary-action", "Inspect selected pair");
     inspectPair.type = "button";
-    inspectPair.addEventListener("click", () => loadPairDetail(
-      pairDetail, project.id, Number(earlierSelect.value), Number(laterSelect.value), {}, inspectPair,
+    const inspectSavedPair = (earlier, later, action) => {
+      earlierSelect.value = String(earlier);
+      laterSelect.value = String(later);
+      syncLaterVersion();
+      return loadPairDetail(pairDetail, project.id, earlier, later, {}, action);
+    };
+    inspectPair.addEventListener("click", () => inspectSavedPair(
+      Number(earlierSelect.value), Number(laterSelect.value), inspectPair,
     ));
     pairPicker.append(earlierLabel, laterLabel, inspectPair);
     pairBox.append(node("p", "table-note", "Choose any earlier and later saved versions for a detailed comparison."), pairPicker);
@@ -208,12 +214,7 @@
       }
       const action = node("button", "secondary-action", `Inspect V${item.against_version}`);
       action.type = "button";
-      action.addEventListener("click", async () => {
-        earlierSelect.value = String(item.against_version);
-        laterSelect.value = String(report.target_version);
-        syncLaterVersion();
-        await loadPairDetail(pairDetail, project.id, item.against_version, report.target_version, {}, action);
-      });
+      action.addEventListener("click", () => inspectSavedPair(item.against_version, report.target_version, action));
       const actionCell = node("td");
       actionCell.append(action);
       row.append(actionCell);
@@ -223,6 +224,52 @@
     pairScroll.append(pairTable);
     pairBox.append(pairScroll, pairDetail);
     comparison.append(pairBox);
+    const baselinePanel = node("details", "project-baseline-panel");
+    baselinePanel.append(node("summary", "", "Compare later versions with one baseline"));
+    const baselinePicker = node("label", "project-class-picker", "Baseline version");
+    const baselineSelect = node("select", "");
+    versions.slice(0, -1).forEach((version) => {
+      const option = node("option", "", `V${version.number} · ${version.filename}`);
+      option.value = String(version.number);
+      baselineSelect.append(option);
+    });
+    baselinePicker.append(baselineSelect);
+    baselinePanel.append(baselinePicker);
+    const baselineResults = node("div", "");
+    const drawBaseline = () => {
+      baselineResults.replaceChildren();
+      const baseline = versions.find((version) => String(version.number) === baselineSelect.value);
+      const baselineValue = project.task === "regression" ? baseline.metrics.mae : baseline.metrics.accuracy * 100;
+      baselineResults.append(node("p", "table-note", `Using V${baseline.number} as the reference on the same ${project.sample_count} saved samples. Later versions are listed in time order.`));
+      const table = node("table", "comparison-table");
+      const header = node("tr");
+      ["Later version", project.task === "regression" ? "MAE" : "Accuracy", project.task === "regression" ? "MAE change vs baseline" : "Accuracy change vs baseline", "Detail"].forEach((label) => header.append(node("th", "", label)));
+      table.append(header);
+      versions.filter((version) => version.number > baseline.number).forEach((version) => {
+        const row = node("tr");
+        const value = project.task === "regression" ? version.metrics.mae : version.metrics.accuracy * 100;
+        const delta = value - baselineValue;
+        const better = project.task === "regression" ? delta < 0 : delta > 0;
+        const worse = project.task === "regression" ? delta > 0 : delta < 0;
+        row.append(node("td", "", `V${version.number} · ${version.filename}`));
+        row.append(node("td", "", project.task === "regression" ? value.toFixed(3) : `${value.toFixed(1)}%`));
+        row.append(node("td", better ? "project-gain" : worse ? "project-loss" : "", `${delta > 0 ? "+" : ""}${delta.toFixed(project.task === "regression" ? 3 : 1)}${project.task === "regression" ? "" : " pp"}`));
+        const action = node("button", "secondary-action", "Inspect pair");
+        action.type = "button";
+        action.addEventListener("click", () => inspectSavedPair(baseline.number, version.number, action));
+        const cell = node("td");
+        cell.append(action);
+        row.append(cell);
+        table.append(row);
+      });
+      const scroll = node("div", "table-scroll");
+      scroll.append(table);
+      baselineResults.append(scroll);
+    };
+    baselineSelect.addEventListener("change", drawBaseline);
+    drawBaseline();
+    baselinePanel.append(baselineResults);
+    comparison.append(baselinePanel);
     if (project.task === "classification") {
       const classBox = node("div", "project-class-results");
       classBox.append(node("h4", "", "Class accuracy over time"));
