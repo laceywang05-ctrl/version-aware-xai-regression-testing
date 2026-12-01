@@ -60,6 +60,10 @@ calculated from the saved prediction snapshots. Filter classification rows by
 correctness transition and actual class, or regression rows by improved versus
 worsened absolute error. Navigate through changed samples 100 at a time;
 the summary above the table always describes the entire version pair.
+Expand **Compare later versions with one baseline** to choose an earlier
+reference model and see every later version's accuracy change (percentage
+points) or MAE change relative to it. Negative MAE change is better. Each row
+opens that exact version pair's saved prediction details.
 Different projects have independent datasets and histories. Historical one-off
 uploads were never persisted and cannot be recovered automatically; add their
 original model files as versions in a new project if available. Saved projects
