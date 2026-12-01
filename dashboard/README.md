@@ -53,6 +53,10 @@ version order. For classification, choose an actual class to plot its accuracy
 across versions. The panel also shows every earlier version compared with the
 latest, the full per-class table, and up to 100 changed samples. Higher accuracy
 and lower MAE are better; chart axes show the plotted range.
+**Download timeline summary** saves a readable text file with version names,
+notes, metrics, the latest-versus-earlier changes, and class changes when
+available. It contains aggregate results only; model files and individual
+sample rows are not included.
 The summary at the top compares the project's saved baseline with the latest
 version on the same samples. The pair picker starts with those two versions;
 use **Inspect saved baseline and latest** for their sample details, or choose

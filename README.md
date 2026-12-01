@@ -239,6 +239,9 @@ sample thumbnail next to its earlier and newer predictions. Pair detail can
 filter and page through changed samples while keeping the full-pair summary.
 The saved baseline and latest version appear first in a concise result summary
 and are preselected for detailed pair review.
+Use **Download timeline summary** to save an aggregate, readable record of
+version metrics, notes, and latest-versus-history changes without model files
+or individual sample rows.
 Choose any earlier and later saved versions to inspect a historical pair.
 An expandable baseline view shows every later version's metric change against
 one chosen earlier reference model. For classification, a class-by-version

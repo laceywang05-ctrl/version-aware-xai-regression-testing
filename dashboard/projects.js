@@ -36,6 +36,58 @@
     return task === "regression" ? `MAE ${result.toFixed(3)}` : `Accuracy ${result.toFixed(1)}%`;
   }
 
+  function timelineSummary(report) {
+    const project = report.project;
+    const versions = project.versions;
+    const latest = versions.at(-1);
+    const baseline = versions.find((version) => version.number === Number(project.baseline_version)) || versions[0];
+    const lines = [
+      `${project.name} — model version timeline`,
+      `Task: ${project.task}`,
+      `Fixed labelled samples: ${project.sample_count}`,
+      `Dataset: ${project.dataset.filename}`,
+      `Saved baseline: V${baseline.number} · ${baseline.filename}`,
+      `Latest version: V${latest.number} · ${latest.filename}`,
+      "",
+      "Saved versions (upload order)",
+      ...versions.map((version) => `V${version.number} · ${version.filename} · ${metric(version, project.task)} · ${version.created_at}${version.note ? ` · Note: ${version.note}` : ""}`),
+      "",
+      `Latest V${latest.number} compared with each earlier version on the same samples`,
+    ];
+    report.comparisons.forEach((item) => {
+      if (project.task === "classification") {
+        const delta = item.accuracy_change * 100;
+        lines.push(`V${item.against_version} → V${latest.number}: accuracy ${delta > 0 ? "+" : ""}${delta.toFixed(1)} pp; ${item.improved} wrong → correct; ${item.regressed} correct → wrong`);
+      } else {
+        lines.push(`V${item.against_version} → V${latest.number}: MAE change ${item.mae_change > 0 ? "+" : ""}${item.mae_change.toFixed(3)} (negative is better)`);
+      }
+    });
+    if (project.task === "classification") {
+      lines.push("", `Class accuracy: saved baseline V${baseline.number} → latest V${latest.number}`);
+      Object.entries(report.class_trends).forEach(([label, points]) => {
+        const before = points.find((point) => point.version === baseline.number);
+        const after = points.find((point) => point.version === latest.number);
+        if (!before || !after) return;
+        const delta = (after.accuracy - before.accuracy) * 100;
+        lines.push(`${label} (${before.count} samples): ${(before.accuracy * 100).toFixed(1)}% → ${(after.accuracy * 100).toFixed(1)}% (${delta > 0 ? "+" : ""}${delta.toFixed(1)} pp)`);
+      });
+    }
+    lines.push("", "These are descriptive results on the saved labelled samples, not a significance test.");
+    return lines.join("\n") + "\n";
+  }
+
+  function downloadTimelineSummary(report) {
+    const blob = new Blob([timelineSummary(report)], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = node("a");
+    link.href = url;
+    link.download = `project-${report.project.id.slice(0, 8)}-timeline.txt`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+
   function svgNode(tag, attributes = {}, value) {
     const item = document.createElementNS("http://www.w3.org/2000/svg", tag);
     Object.entries(attributes).forEach(([name, entry]) => item.setAttribute(name, String(entry)));
@@ -195,6 +247,12 @@
       unit: project.task === "regression" ? "" : "%",
       higherIsBetter: project.task === "classification",
     }));
+    const downloadSummary = node("button", "secondary-action project-export-action", "Download timeline summary");
+    downloadSummary.type = "button";
+    downloadSummary.addEventListener("click", () => downloadTimelineSummary({
+      ...report, project: selected?.id === project.id ? selected : report.project,
+    }));
+    comparison.append(downloadSummary);
     const pairBox = node("div", "project-pair-results");
     pairBox.append(node("h4", "", `V${report.target_version} versus earlier versions`));
     const pairDetail = node("div", "project-pair-detail");
