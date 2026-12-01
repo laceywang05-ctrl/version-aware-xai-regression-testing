@@ -135,6 +135,17 @@ class ProjectStore:
     def get_project(self, project_id: str) -> dict:
         return self._read(self._directory(project_id))
 
+    def set_baseline(self, project_id: str, version: int) -> dict:
+        """Remember an earlier reference version independently for each project."""
+        with self._lock:
+            directory = self._directory(project_id)
+            metadata = self._read(directory)
+            if type(version) is not int or not 1 <= version < len(metadata["versions"]):
+                raise ValueError("Choose a saved baseline earlier than the latest version.")
+            updated = {**metadata, "baseline_version": version}
+            self._write(directory / "project.json", updated)
+            return updated
+
     def _sample_image_names(self, project_id: str) -> dict[str, str]:
         directory = self._directory(project_id)
         metadata = self._read(directory)
@@ -209,7 +220,7 @@ class ProjectStore:
             {"number": number, "filename": item[0], "created_at": created, "fingerprint": artifact_fingerprint(*item), "metrics": score["metrics"], "class_metrics": score["class_metrics"]}
             for number, (item, score) in enumerate(zip(models, scores), start=1)
         ]
-        metadata = {"id": project_id, "name": name, "task": task, "created_at": created, "dataset": artifact_fingerprint(*dataset), "sample_count": len(ids), "feature_count": len(features.columns), "versions": versions}
+        metadata = {"id": project_id, "name": name, "task": task, "created_at": created, "dataset": artifact_fingerprint(*dataset), "sample_count": len(ids), "feature_count": len(features.columns), "baseline_version": 1, "versions": versions}
         with self._lock:
             with TemporaryDirectory(dir=self.root) as temporary:
                 path = Path(temporary)

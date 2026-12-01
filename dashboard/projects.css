@@ -20,6 +20,7 @@
 .project-version strong { overflow-wrap:anywhere; }
 .project-version span { color:var(--muted); font-size:.86rem; }
 .project-version b { color:#166f5a; }
+.project-version .project-baseline-badge { align-self:flex-start; padding:.15rem .45rem; border-radius:999px; background:#dff2ea; color:#176b53; font-weight:800; }
 .project-version-form { display:flex; align-items:end; gap:1rem; flex-wrap:wrap; margin:1rem 0; }
 .project-version-form .project-history-order { flex-basis:100%; }
 .project-comparison { border-top:1px solid #d5e3e8; margin-top:1.5rem; padding-top:1.5rem; }

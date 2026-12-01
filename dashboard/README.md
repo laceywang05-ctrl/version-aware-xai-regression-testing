@@ -69,6 +69,10 @@ chosen baseline: green cells improved, orange cells regressed, and gray cells
 were unchanged at the displayed precision. Hover over a cell to see both
 versions' class accuracy and the fixed class sample count. These differences
 describe the saved sample and are not significance tests.
+Changing the baseline version saves that choice in this project. It remains
+selected after restarting the server and after uploading more versions; other
+projects keep their own baseline choices. Older projects without a saved choice
+use V1. The saved baseline is marked on the project timeline.
 For classification projects, expand **Samples wrong in every saved version**
 to inspect recurring mistakes across the entire timeline. The heading gives
 the count over all saved samples; the table shows up to 30 examples with the

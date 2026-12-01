@@ -182,6 +182,29 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(len(reopened.compare(project["id"])["comparisons"]), 3)
         self.assertEqual(reopened.compare_pair(project["id"], 3)["summary"]["improved"], 4)
 
+    def test_selected_baseline_persists_per_project_after_new_versions(self):
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        candidate = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        first = self.store.create_project(
+            name="First", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(baseline)),
+            history_models=[("v2.joblib", model_bytes(candidate)), ("v3.joblib", model_bytes(baseline))],
+        )
+        second = self.store.create_project(
+            name="Second", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(baseline)),
+        )
+        self.assertEqual(first["baseline_version"], 1)
+        self.assertEqual(self.store.set_baseline(first["id"], 2)["baseline_version"], 2)
+        with self.assertRaisesRegex(ValueError, "earlier than the latest"):
+            self.store.set_baseline(first["id"], 3)
+        with self.assertRaisesRegex(ValueError, "earlier than the latest"):
+            self.store.set_baseline(first["id"], 0)
+        self.store.add_version(first["id"], ("v4.joblib", model_bytes(candidate)))
+        reopened = ProjectStore(self.root)
+        self.assertEqual(reopened.compare(first["id"])["project"]["baseline_version"], 2)
+        self.assertEqual(reopened.get_project(second["id"])["baseline_version"], 1)
+
     def test_adds_multiple_versions_and_compares_last_with_all_earlier(self):
         baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
         candidate = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
