@@ -315,31 +315,51 @@
     };
     drawSavedBaselineSummary();
     pairBox.append(baselineSummary, node("p", "table-note", "Choose any earlier and later saved versions for a detailed comparison."), pairPicker);
-    const pairTable = node("table", "comparison-table");
-    const pairHead = node("tr");
-    (project.task === "classification" ? ["Earlier version", "Accuracy change", "Wrong → correct", "Correct → wrong", "Detail"] : ["Earlier version", "MAE change (negative is better)", "Detail"]).forEach((label) => pairHead.append(node("th", "", label)));
-    pairTable.append(pairHead);
+    const pairChart = node("div", "project-pair-chart");
+    pairChart.append(node("p", "table-note", project.task === "classification"
+      ? `Latest V${report.target_version} versus each earlier version · accuracy change in percentage points; bars show changed sample counts on one shared scale.`
+      : `Latest V${report.target_version} versus each earlier version · negative MAE change means the latest model improved; bars use one shared scale.`));
+    const scale = project.task === "classification"
+      ? Math.max(1, ...report.comparisons.flatMap((item) => [item.improved, item.regressed]))
+      : Math.max(1e-12, ...report.comparisons.map((item) => Math.abs(item.mae_change)));
+    const bar = (label, value, displayValue, tone) => {
+      const line = node("div", "project-pair-bar-line");
+      const track = node("span", "project-pair-bar-track");
+      const fill = node("span", `project-pair-bar-fill ${tone}`);
+      fill.style.width = `${Math.max(0, Math.min(100, value / scale * 100))}%`;
+      track.setAttribute("aria-hidden", "true");
+      track.append(fill);
+      line.append(node("span", "project-pair-bar-label", label), track, node("strong", "project-pair-bar-value", displayValue));
+      return line;
+    };
     report.comparisons.forEach((item) => {
-      const row = node("tr");
-      row.append(node("td", "", `V${item.against_version}`));
+      const row = node("div", "project-pair-row");
+      const version = versions.find((entry) => entry.number === item.against_version);
+      const heading = node("div", "project-pair-row-heading");
+      heading.append(node("strong", "", `V${item.against_version} → V${report.target_version}`));
+      if (version) heading.append(node("span", "project-pair-filename", version.filename));
+      row.append(heading);
       if (project.task === "classification") {
         const delta = item.accuracy_change * 100;
-        row.append(node("td", delta > 0 ? "project-gain" : delta < 0 ? "project-loss" : "", `${delta > 0 ? "+" : ""}${delta.toFixed(1)} pp`));
-        row.append(node("td", "project-gain", String(item.improved)), node("td", "project-loss", String(item.regressed)));
+        row.append(node("strong", `project-pair-change ${delta > 0 ? "project-gain" : delta < 0 ? "project-loss" : ""}`, `${delta > 0 ? "+" : ""}${delta.toFixed(1)} pp accuracy`));
+        const bars = node("div", "project-pair-bars");
+        bars.append(bar("Wrong → correct", item.improved, String(item.improved), "project-pair-improved"));
+        bars.append(bar("Correct → wrong", item.regressed, String(item.regressed), "project-pair-regressed"));
+        row.append(bars);
       } else {
-        row.append(node("td", item.mae_change < 0 ? "project-gain" : item.mae_change > 0 ? "project-loss" : "", item.mae_change.toFixed(3)));
+        const delta = item.mae_change;
+        row.append(node("strong", `project-pair-change ${delta < 0 ? "project-gain" : delta > 0 ? "project-loss" : ""}`, `${delta > 0 ? "+" : ""}${delta.toFixed(3)} MAE`));
+        const bars = node("div", "project-pair-bars");
+        bars.append(bar(delta < 0 ? "Improved" : delta > 0 ? "Worsened" : "No change", Math.abs(delta), Math.abs(delta).toFixed(3), delta < 0 ? "project-pair-improved" : "project-pair-regressed"));
+        row.append(bars);
       }
       const action = node("button", "secondary-action", `Inspect V${item.against_version}`);
       action.type = "button";
       action.addEventListener("click", () => inspectSavedPair(item.against_version, report.target_version, action));
-      const actionCell = node("td");
-      actionCell.append(action);
-      row.append(actionCell);
-      pairTable.append(row);
+      row.append(action);
+      pairChart.append(row);
     });
-    const pairScroll = node("div", "table-scroll");
-    pairScroll.append(pairTable);
-    pairBox.append(pairScroll, pairDetail);
+    pairBox.append(pairChart, pairDetail);
     comparison.append(pairBox);
     const baselinePanel = node("details", "project-baseline-panel");
     baselinePanel.append(node("summary", "", "Compare later versions with one baseline"));
