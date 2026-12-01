@@ -280,6 +280,8 @@ class ProjectStore:
         reference = records[target - 1]
         class_trends: dict[str, list[dict]] = {}
         sample_changes = []
+        persistent_failures = []
+        persistent_failure_total = 0
         for i, row in enumerate(reference):
             actual = row["actual"]
             predictions = [record[i]["prediction"] for record in records]
@@ -287,6 +289,10 @@ class ProjectStore:
                 raise ValueError("Saved version predictions are not aligned to the project dataset.")
             if metadata["task"] == "classification":
                 correct = [prediction == actual for prediction in predictions]
+                if not any(correct):
+                    persistent_failure_total += 1
+                    if len(persistent_failures) < 30:
+                        persistent_failures.append({"sample_id": row["sample_id"], "actual": actual, "predictions": predictions})
                 if len(set(correct)) > 1 or len(set(predictions)) > 1:
                     sample_changes.append({"sample_id": row["sample_id"], "actual": actual, "predictions": predictions, "correct": correct})
             else:
@@ -308,7 +314,7 @@ class ProjectStore:
             sample_changes.sort(key=lambda item: abs(item["change_from_first"]), reverse=True)
             comparisons = [{"against_version": version["number"], "mae_change": versions[target - 1]["metrics"]["mae"] - version["metrics"]["mae"]} for version in versions if version["number"] != target]
             persistent_weak_classes = []
-        return {"project": metadata, "target_version": target, "comparisons": comparisons, "class_trends": class_trends, "persistent_weak_classes": persistent_weak_classes, "sample_change_total": len(sample_changes), "sample_changes": sample_changes[:100]}
+        return {"project": metadata, "target_version": target, "comparisons": comparisons, "class_trends": class_trends, "persistent_weak_classes": persistent_weak_classes, "persistent_failure_total": persistent_failure_total, "persistent_failures": persistent_failures, "sample_change_total": len(sample_changes), "sample_changes": sample_changes[:100]}
 
     def compare_pair(
         self, project_id: str, against: int, target: int | None = None,
