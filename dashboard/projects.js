@@ -345,6 +345,29 @@
       scroll.append(table);
       classBox.append(scroll);
       comparison.append(classBox);
+      const failures = node("details", "project-baseline-panel");
+      failures.append(node("summary", "", `Samples wrong in every saved version: ${report.persistent_failure_total ?? 0}`));
+      failures.append(node("p", "table-note", "These same labelled samples were misclassified by every saved model. The table shows up to 30 examples in dataset order; predictions may differ between versions."));
+      if (report.persistent_failures?.length) {
+        const failureTable = node("table", "comparison-table");
+        const failureHead = node("tr");
+        ["Sample", "Actual", ...versions.map((version) => `V${version.number} prediction`)].forEach((label) => {
+          const heading = node("th", "", label);
+          heading.scope = "col";
+          failureHead.append(heading);
+        });
+        failureTable.append(failureHead);
+        report.persistent_failures.forEach((sample) => {
+          const row = node("tr");
+          row.append(node("td", "", sample.sample_id), node("td", "", String(sample.actual)));
+          sample.predictions.forEach((prediction) => row.append(node("td", "project-loss", String(prediction))));
+          failureTable.append(row);
+        });
+        const failureScroll = node("div", "table-scroll");
+        failureScroll.append(failureTable);
+        failures.append(failureScroll);
+      }
+      comparison.append(failures);
     }
     const sampleBox = node("div", "project-samples");
     sampleBox.append(node("h4", "", project.task === "classification" ? "Samples with changed predictions" : "Largest sample error changes"));

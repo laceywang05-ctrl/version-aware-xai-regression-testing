@@ -49,6 +49,16 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(result["comparisons"][0]["regressed"], 0)
         self.assertEqual(len(result["sample_changes"]), 4)
         self.assertEqual(result["sample_changes"][0]["sample_id"], "case-4")
+        self.assertEqual(result["persistent_failure_total"], 0)
+
+    def test_persistent_failures_include_unchanged_wrong_predictions(self):
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        project = self.store.create_project(name="Recurring errors", task="classification", dataset=self.dataset, manifest=self.manifest, model=("v1.joblib", model_bytes(baseline)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(baseline)))
+        result = ProjectStore(self.root).compare(project["id"])
+        self.assertEqual(result["sample_change_total"], 0)
+        self.assertEqual(result["persistent_failure_total"], 4)
+        self.assertEqual(result["persistent_failures"][0], {"sample_id": "case-4", "actual": "1", "predictions": ["0", "0"]})
 
     def test_projects_are_isolated_and_bad_version_is_not_saved(self):
         baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)

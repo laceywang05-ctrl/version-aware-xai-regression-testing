@@ -240,6 +240,8 @@ Choose any earlier and later saved versions to inspect a historical pair.
 An expandable baseline view shows every later version's metric change against
 one chosen earlier reference model. For classification, a class-by-version
 table highlights which classes improved or regressed relative to that baseline.
+An expandable recurring-error list identifies samples that every saved version
+misclassified, including samples whose wrong prediction never changed.
 Earlier one-off uploads were not saved and need their original files
 to be added to a project. See [dashboard/README.md](dashboard/README.md) for
 the complete local workflow.

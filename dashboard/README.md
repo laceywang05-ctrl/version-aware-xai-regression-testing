@@ -69,6 +69,11 @@ chosen baseline: green cells improved, orange cells regressed, and gray cells
 were unchanged at the displayed precision. Hover over a cell to see both
 versions' class accuracy and the fixed class sample count. These differences
 describe the saved sample and are not significance tests.
+For classification projects, expand **Samples wrong in every saved version**
+to inspect recurring mistakes across the entire timeline. The heading gives
+the count over all saved samples; the table shows up to 30 examples with the
+actual label and each version's prediction. Unchanged wrong predictions appear
+here even though they are absent from the changed-sample table.
 Different projects have independent datasets and histories. Historical one-off
 uploads were never persisted and cannot be recovered automatically; add their
 original model files as versions in a new project if available. Saved projects
