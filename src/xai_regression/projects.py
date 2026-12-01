@@ -310,8 +310,14 @@ class ProjectStore:
             persistent_weak_classes = []
         return {"project": metadata, "target_version": target, "comparisons": comparisons, "class_trends": class_trends, "persistent_weak_classes": persistent_weak_classes, "sample_change_total": len(sample_changes), "sample_changes": sample_changes[:100]}
 
-    def compare_pair(self, project_id: str, against: int, target: int | None = None) -> dict:
+    def compare_pair(
+        self, project_id: str, against: int, target: int | None = None,
+        *, status: str | None = None, class_label: str | None = None,
+        offset: int = 0, limit: int = 100,
+    ) -> dict:
         """Inspect one earlier version against the selected later version."""
+        if offset < 0 or not 1 <= limit <= 100:
+            raise ValueError("Sample offset must be non-negative and page size must be 1 to 100.")
         metadata = self.get_project(project_id)
         versions = metadata["versions"]
         if target is None:
@@ -329,6 +335,8 @@ class ProjectStore:
 
         samples = []
         if metadata["task"] == "classification":
+            if status not in {None, "wrong_to_correct", "correct_to_wrong", "changed_same_correctness"}:
+                raise ValueError("Unknown classification transition filter.")
             class_changes = []
             if len(versions[against - 1]["class_metrics"]) != len(versions[target - 1]["class_metrics"]):
                 raise ValueError("Saved class summaries are not aligned.")
@@ -355,7 +363,14 @@ class ProjectStore:
                         "correct_to_wrong" if old_correct and not new_correct else "changed_same_correctness",
                     })
             summary = {"improved": improved, "regressed": regressed, "prediction_agreement": agreement / len(old_rows)}
+            available_classes = [item["label"] for item in class_changes]
+            if class_label is not None and class_label not in available_classes:
+                raise ValueError("Unknown actual class filter.")
         else:
+            if status not in {None, "improved", "worsened"}:
+                raise ValueError("Unknown regression outcome filter.")
+            if class_label is not None:
+                raise ValueError("Class filters are only available for classification projects.")
             class_changes = []
             improved = regressed = 0
             for old, new in zip(old_rows, new_rows):
@@ -372,7 +387,17 @@ class ProjectStore:
                     })
             samples.sort(key=lambda item: abs(item["error_change"]), reverse=True)
             summary = {"improved": improved, "regressed": regressed}
-        shown = samples[:100]
+            available_classes = []
+        unfiltered_total = len(samples)
+        if class_label is not None:
+            samples = [sample for sample in samples if sample["actual"] == class_label]
+        if status is not None:
+            if metadata["task"] == "classification":
+                samples = [sample for sample in samples if sample["transition"] == status]
+            else:
+                samples = [sample for sample in samples if ("improved" if sample["error_change"] < 0 else "worsened") == status]
+        filtered_total = len(samples)
+        shown = samples[offset:offset + limit]
         has_images = (directory / "images.zip").is_file()
         if has_images:
             image_names = self._sample_image_names(project_id)
@@ -382,6 +407,10 @@ class ProjectStore:
             "task": metadata["task"], "against_version": versions[against - 1],
             "target_version": versions[target - 1], "summary": summary,
             "has_images": has_images,
-            "class_changes": class_changes, "sample_change_total": len(samples),
+            "class_changes": class_changes, "available_classes": available_classes,
+            "sample_change_total": filtered_total,
+            "unfiltered_sample_change_total": unfiltered_total,
+            "sample_offset": offset, "sample_limit": limit,
+            "has_more_samples": offset + len(shown) < filtered_total,
             "sample_changes": shown,
         }

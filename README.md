@@ -232,7 +232,9 @@ dataset and appends V2, V3, and so on. Project histories
 are kept separately under `artifacts/projects/` and survive server restarts.
 Click **Compare saved versions** to compare the latest model with every earlier
 version. When the project has an image ZIP, pair detail shows each available
-sample thumbnail next to its earlier and newer predictions. Earlier one-off uploads were not saved and need their original files
+sample thumbnail next to its earlier and newer predictions. Pair detail can
+filter and page through changed samples while keeping the full-pair summary.
+Earlier one-off uploads were not saved and need their original files
 to be added to a project. See [dashboard/README.md](dashboard/README.md) for
 the complete local workflow.
 

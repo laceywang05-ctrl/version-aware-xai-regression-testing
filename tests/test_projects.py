@@ -90,6 +90,27 @@ class ProjectStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "earlier version"):
             self.store.compare_pair(project["id"], 2)
 
+    def test_pair_detail_filters_and_pages_changed_samples(self):
+        frame = pd.DataFrame({"sample_id": [f"case-{i}" for i in range(240)], "x": [0] * 120 + [1] * 120, "target": [0] * 120 + [1] * 120})
+        features = frame[["x"]]
+        baseline = DecisionTreeClassifier(random_state=1).fit(features, frame["target"])
+        candidate = DummyClassifier(strategy="most_frequent").fit(features, frame["target"])
+        project = self.store.create_project(name="Paged", task="classification", dataset=("samples.csv", frame.to_csv(index=False).encode()), manifest=self.manifest, model=("tree.joblib", model_bytes(baseline)))
+        self.store.add_version(project["id"], ("dummy.joblib", model_bytes(candidate)))
+        first = self.store.compare_pair(project["id"], 1, status="correct_to_wrong", class_label="1")
+        self.assertEqual(first["summary"]["regressed"], 120)
+        self.assertEqual(first["sample_change_total"], 120)
+        self.assertEqual(first["unfiltered_sample_change_total"], 120)
+        self.assertEqual(len(first["sample_changes"]), 100)
+        self.assertTrue(first["has_more_samples"])
+        second = self.store.compare_pair(project["id"], 1, status="correct_to_wrong", class_label="1", offset=100)
+        self.assertEqual(len(second["sample_changes"]), 20)
+        self.assertFalse(second["has_more_samples"])
+        self.assertEqual(second["sample_changes"][0]["sample_id"], "case-220")
+        self.assertEqual(self.store.compare_pair(project["id"], 1, status="wrong_to_correct")["sample_change_total"], 0)
+        with self.assertRaisesRegex(ValueError, "Unknown actual class"):
+            self.store.compare_pair(project["id"], 1, class_label="missing")
+
     def test_saved_images_follow_changed_samples(self):
         image = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p4QAAAAASUVORK5CYII=")
         frame = self.frame.assign(image_filename=[f"images/{sample_id}.png" for sample_id in self.frame.sample_id])
@@ -192,6 +213,10 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(detail["sample_change_total"], 3)
         self.assertEqual(detail["sample_changes"][0]["sample_id"], "a")
         self.assertEqual(detail["sample_changes"][0]["error_change"], 1.0)
+        self.assertEqual(self.store.compare_pair(project["id"], 1, status="improved")["sample_change_total"], 1)
+        self.assertEqual(self.store.compare_pair(project["id"], 1, status="worsened")["sample_change_total"], 2)
+        with self.assertRaisesRegex(ValueError, "only available for classification"):
+            self.store.compare_pair(project["id"], 1, class_label="a")
 
 
 if __name__ == "__main__":

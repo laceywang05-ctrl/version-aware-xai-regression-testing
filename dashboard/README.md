@@ -51,7 +51,10 @@ class accuracy changes and changed predictions (or absolute-error changes for
 regression). For image classification projects, the changed-sample rows also
 show thumbnails from the saved image ZIP. The ZIP can contain previews for only
 some rows; rows without a saved preview show a dash. The pair detail is
-calculated from the saved prediction snapshots.
+calculated from the saved prediction snapshots. Filter classification rows by
+correctness transition and actual class, or regression rows by improved versus
+worsened absolute error. Navigate through changed samples 100 at a time;
+the summary above the table always describes the entire version pair.
 Different projects have independent datasets and histories. Historical one-off
 uploads were never persisted and cannot be recovered automatically; add their
 original model files as versions in a new project if available. Saved projects

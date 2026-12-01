@@ -142,13 +142,7 @@
       const action = node("button", "secondary-action", `Inspect V${item.against_version}`);
       action.type = "button";
       action.addEventListener("click", async () => {
-        action.disabled = true;
-        pairDetail.replaceChildren(node("p", "table-note", "Loading this version pair…"));
-        try {
-          const detailReport = await request(`/api/projects/${project.id}/pair?against=${item.against_version}`);
-          if (selected?.id === project.id) renderPairDetail(pairDetail, detailReport);
-        } catch (error) { pairDetail.replaceChildren(node("p", "project-loss", error.message)); }
-        finally { action.disabled = false; }
+        await loadPairDetail(pairDetail, project.id, item.against_version, report.target_version, {}, action);
       });
       const actionCell = node("td");
       actionCell.append(action);
@@ -201,7 +195,22 @@
     comparison.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  function renderPairDetail(container, report) {
+  async function loadPairDetail(container, projectId, against, target, filters, action) {
+    if (action) action.disabled = true;
+    const requestId = String((Number(container.dataset.requestId) || 0) + 1);
+    container.dataset.requestId = requestId;
+    container.replaceChildren(node("p", "table-note", "Loading this version pair…"));
+    const parameters = new URLSearchParams({ against: String(against), version: String(target), offset: String(filters.offset || 0) });
+    if (filters.status) parameters.set("status", filters.status);
+    if (filters.classLabel) parameters.set("class", filters.classLabel);
+    try {
+      const report = await request(`/api/projects/${projectId}/pair?${parameters}`);
+      if (selected?.id === projectId && container.dataset.requestId === requestId) renderPairDetail(container, report, projectId, against, target, filters);
+    } catch (error) { if (container.dataset.requestId === requestId) container.replaceChildren(node("p", "project-loss", error.message)); }
+    finally { if (action) action.disabled = false; }
+  }
+
+  function renderPairDetail(container, report, projectId, against, target, filters) {
     container.replaceChildren();
     const oldVersion = report.against_version;
     const newVersion = report.target_version;
@@ -229,7 +238,33 @@
       container.append(scroll);
     }
     container.append(node("h5", "", "Changed samples"));
-    container.append(node("p", "table-note", `Showing ${report.sample_changes.length} of ${report.sample_change_total} changed samples.`));
+    const controls = node("div", "project-sample-filters");
+    const statusLabel = node("label", "", report.task === "classification" ? "Transition" : "Outcome");
+    const statusSelect = node("select", "");
+    const statuses = report.task === "classification"
+      ? [["", "All changes"], ["correct_to_wrong", "Correct → wrong"], ["wrong_to_correct", "Wrong → correct"], ["changed_same_correctness", "Prediction changed"]]
+      : [["", "All changes"], ["worsened", "Worsened"], ["improved", "Improved"]];
+    statuses.forEach(([value, label]) => { const option = node("option", "", label); option.value = value; statusSelect.append(option); });
+    statusSelect.value = filters.status || "";
+    statusSelect.addEventListener("change", () => loadPairDetail(container, projectId, against, target, { ...filters, status: statusSelect.value, offset: 0 }));
+    statusLabel.append(statusSelect);
+    controls.append(statusLabel);
+    if (report.task === "classification") {
+      const classLabel = node("label", "", "Actual class");
+      const classSelect = node("select", "");
+      const all = node("option", "", "All classes");
+      all.value = "";
+      classSelect.append(all);
+      report.available_classes.forEach((name) => { const option = node("option", "", name); option.value = name; classSelect.append(option); });
+      classSelect.value = filters.classLabel || "";
+      classSelect.addEventListener("change", () => loadPairDetail(container, projectId, against, target, { ...filters, classLabel: classSelect.value, offset: 0 }));
+      classLabel.append(classSelect);
+      controls.append(classLabel);
+    }
+    container.append(controls);
+    const first = report.sample_change_total ? report.sample_offset + 1 : 0;
+    const last = report.sample_offset + report.sample_changes.length;
+    container.append(node("p", "table-note", `Showing ${first}–${last} of ${report.sample_change_total} matching changed samples (${report.unfiltered_sample_change_total} total).`));
     const sampleTable = node("table", "comparison-table");
     const header = node("tr");
     (report.task === "classification"
@@ -265,6 +300,19 @@
     const scroll = node("div", "table-scroll");
     scroll.append(sampleTable);
     container.append(scroll);
+    if (report.sample_offset > 0 || report.has_more_samples) {
+      const pages = node("div", "project-sample-pages");
+      const previous = node("button", "secondary-action", "Previous 100");
+      previous.type = "button";
+      previous.disabled = report.sample_offset === 0;
+      previous.addEventListener("click", () => loadPairDetail(container, projectId, against, target, { ...filters, offset: Math.max(0, report.sample_offset - report.sample_limit) }));
+      const next = node("button", "secondary-action", "Next 100");
+      next.type = "button";
+      next.disabled = !report.has_more_samples;
+      next.addEventListener("click", () => loadPairDetail(container, projectId, against, target, { ...filters, offset: report.sample_offset + report.sample_limit }));
+      pages.append(previous, next);
+      container.append(pages);
+    }
     container.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
