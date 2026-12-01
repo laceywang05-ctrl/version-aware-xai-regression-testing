@@ -335,7 +335,11 @@ def _handler_class(
                             raise ValueError("Choose an earlier version to inspect.")
                         requested = parameters.get("version", [None])[0]
                         result = project_store.compare_pair(
-                            segments[2], int(earlier), int(requested) if requested else None
+                            segments[2], int(earlier), int(requested) if requested else None,
+                            status=parameters.get("status", [None])[0],
+                            class_label=parameters.get("class", [None])[0],
+                            offset=int(parameters.get("offset", [0])[0]),
+                            limit=int(parameters.get("limit", [100])[0]),
                         )
                     elif len(segments) == 4 and segments[3] == "image":
                         sample_id = parse_qs(parsed.query).get("sample_id", [None])[0]
