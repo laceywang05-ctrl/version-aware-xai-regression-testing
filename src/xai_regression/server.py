@@ -313,6 +313,15 @@ def _handler_class(
                     elif len(segments) == 4 and segments[3] == "compare":
                         requested = parse_qs(parsed.query).get("version", [None])[0]
                         result = project_store.compare(segments[2], int(requested) if requested else None)
+                    elif len(segments) == 4 and segments[3] == "pair":
+                        parameters = parse_qs(parsed.query)
+                        earlier = parameters.get("against", [None])[0]
+                        if earlier is None:
+                            raise ValueError("Choose an earlier version to inspect.")
+                        requested = parameters.get("version", [None])[0]
+                        result = project_store.compare_pair(
+                            segments[2], int(earlier), int(requested) if requested else None
+                        )
                     else:
                         self._send_json(404, {"error": "Unknown API route."})
                         return
