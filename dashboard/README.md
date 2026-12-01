@@ -63,7 +63,12 @@ the summary above the table always describes the entire version pair.
 Expand **Compare later versions with one baseline** to choose an earlier
 reference model and see every later version's accuracy change (percentage
 points) or MAE change relative to it. Negative MAE change is better. Each row
-opens that exact version pair's saved prediction details.
+opens that exact version pair's saved prediction details. For classification,
+the same panel shows a class-by-version table of accuracy changes from the
+chosen baseline: green cells improved, orange cells regressed, and gray cells
+were unchanged at the displayed precision. Hover over a cell to see both
+versions' class accuracy and the fixed class sample count. These differences
+describe the saved sample and are not significance tests.
 Different projects have independent datasets and histories. Historical one-off
 uploads were never persisted and cannot be recovered automatically; add their
 original model files as versions in a new project if available. Saved projects
