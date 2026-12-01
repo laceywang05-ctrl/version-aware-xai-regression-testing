@@ -42,6 +42,10 @@ by Git. Later, choose the same project and upload one or more new trusted
 saved CSV before appending the batch; if one fails, none of that batch is saved.
 The total request size is limited to 200 MB by the local server.
 Restarting the local server preserves the project history.
+Each version card also has an optional short note for recording what changed
+in that model. Open **Add version note** or **Edit version note**, enter up to
+240 characters, and save. Notes remain with the project across restarts and
+later uploads; they can be cleared without changing model predictions.
 
 **Compare saved versions** opens a result panel only when requested. Its line
 chart shows overall accuracy (classification) or MAE (regression) in saved

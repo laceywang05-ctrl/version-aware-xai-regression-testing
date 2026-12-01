@@ -146,6 +146,24 @@ class ProjectStore:
             self._write(directory / "project.json", updated)
             return updated
 
+    def set_version_note(self, project_id: str, version: int, note: str) -> dict:
+        """Save a short human description without changing the model snapshot."""
+        if not isinstance(note, str):
+            raise ValueError("Version note must be text.")
+        note = note.strip()
+        if len(note) > 240 or any(ord(char) < 32 for char in note):
+            raise ValueError("Version note must contain at most 240 printable characters.")
+        with self._lock:
+            directory = self._directory(project_id)
+            metadata = self._read(directory)
+            if type(version) is not int or not 1 <= version <= len(metadata["versions"]):
+                raise ValueError("Choose a saved version for the note.")
+            versions = [*metadata["versions"]]
+            versions[version - 1] = {**versions[version - 1], "note": note}
+            updated = {**metadata, "versions": versions}
+            self._write(directory / "project.json", updated)
+            return updated
+
     def _sample_image_names(self, project_id: str) -> dict[str, str]:
         directory = self._directory(project_id)
         metadata = self._read(directory)

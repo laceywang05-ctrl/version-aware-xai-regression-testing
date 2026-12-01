@@ -184,6 +184,9 @@ def _handler_class(
             elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "baseline":
                 project_id = segments[2]
                 project_operation = "baseline"
+            elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "note":
+                project_id = segments[2]
+                project_operation = "note"
             if route not in {
                 CLASSIFICATION_COMPARE_ROUTE,
                 CLASSIFICATION_EXPLANATION_ROUTE,
@@ -213,6 +216,16 @@ def _handler_class(
                     except (UnicodeDecodeError, ValueError) as error:
                         raise ValueError("Baseline version must be an integer.") from error
                     self._send_json(200, project_store.set_baseline(project_id, version))
+                    return
+                if project_operation == "note":
+                    if "version" not in fields or "note" not in fields:
+                        raise ValueError("Choose a version and provide its note.")
+                    try:
+                        version = int(fields["version"][1].decode("ascii"))
+                        note = fields["note"][1].decode("utf-8")
+                    except (UnicodeDecodeError, ValueError) as error:
+                        raise ValueError("Version number or note has invalid encoding.") from error
+                    self._send_json(200, project_store.set_version_note(project_id, version, note))
                     return
                 if project_operation == "create":
                     required = {"name", "task", "dataset", "manifest", "model"}

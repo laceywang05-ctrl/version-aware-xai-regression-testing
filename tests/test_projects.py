@@ -205,6 +205,23 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(reopened.compare(first["id"])["project"]["baseline_version"], 2)
         self.assertEqual(reopened.get_project(second["id"])["baseline_version"], 1)
 
+    def test_version_notes_persist_without_changing_saved_predictions(self):
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        project = self.store.create_project(name="Notes", task="classification", dataset=self.dataset, manifest=self.manifest, model=("v1.joblib", model_bytes(baseline)))
+        original = self.store.compare(project["id"])
+        updated = self.store.set_version_note(project["id"], 1, "  Initial model  ")
+        self.assertEqual(updated["versions"][0]["note"], "Initial model")
+        reopened = ProjectStore(self.root)
+        self.assertEqual(reopened.get_project(project["id"])["versions"][0]["note"], "Initial model")
+        self.assertEqual(reopened.compare(project["id"])["project"]["versions"][0]["metrics"], original["project"]["versions"][0]["metrics"])
+        reopened.add_version(project["id"], ("v2.joblib", model_bytes(baseline)))
+        self.assertEqual(reopened.get_project(project["id"])["versions"][0]["note"], "Initial model")
+        self.assertEqual(reopened.set_version_note(project["id"], 1, "")["versions"][0]["note"], "")
+        with self.assertRaisesRegex(ValueError, "saved version"):
+            reopened.set_version_note(project["id"], 3, "Future")
+        with self.assertRaisesRegex(ValueError, "240 printable"):
+            reopened.set_version_note(project["id"], 1, "x" * 241)
+
     def test_adds_multiple_versions_and_compares_last_with_all_earlier(self):
         baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
         candidate = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
