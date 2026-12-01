@@ -125,6 +125,44 @@
       if (version.number === (project.baseline_version || 1)) card.append(node("span", "project-baseline-badge", "Saved baseline"));
       card.append(node("span", "", new Date(version.created_at).toLocaleString()));
       card.append(node("b", "", metric(version, project.task)));
+      const noteText = node("p", "project-version-note", version.note || "");
+      noteText.hidden = !version.note;
+      const noteEditor = node("details", "project-note-editor");
+      noteEditor.append(node("summary", "", version.note ? "Edit version note" : "Add version note"));
+      const noteForm = node("form", "project-note-form");
+      const noteInput = node("input", "");
+      noteInput.type = "text";
+      noteInput.maxLength = 240;
+      noteInput.value = version.note || "";
+      noteInput.setAttribute("aria-label", `Note for V${version.number}`);
+      noteInput.placeholder = "What changed in this version?";
+      const saveNote = node("button", "secondary-action", "Save note");
+      saveNote.type = "submit";
+      const noteStatus = node("span", "project-note-status");
+      noteStatus.setAttribute("role", "status");
+      noteForm.append(noteInput, saveNote, noteStatus);
+      noteForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        saveNote.disabled = true;
+        noteStatus.textContent = "Saving…";
+        try {
+          const form = new FormData();
+          form.append("version", String(version.number));
+          form.append("note", noteInput.value);
+          const updated = await request(`/api/projects/${project.id}/note`, { method: "POST", body: form });
+          version.note = updated.versions[version.number - 1].note;
+          if (selected?.id === project.id) {
+            noteText.textContent = version.note;
+            noteText.hidden = !version.note;
+            noteEditor.firstChild.textContent = version.note ? "Edit version note" : "Add version note";
+            noteStatus.textContent = "Saved";
+            noteEditor.open = false;
+          }
+        } catch (error) { noteStatus.textContent = error.message; }
+        finally { saveNote.disabled = false; }
+      });
+      noteEditor.append(noteForm);
+      card.append(noteText, noteEditor);
       timeline.append(card);
     }
     compareButton.disabled = project.versions.length < 2;

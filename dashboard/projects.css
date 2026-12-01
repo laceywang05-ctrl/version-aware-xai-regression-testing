@@ -21,6 +21,12 @@
 .project-version span { color:var(--muted); font-size:.86rem; }
 .project-version b { color:#166f5a; }
 .project-version .project-baseline-badge { align-self:flex-start; padding:.15rem .45rem; border-radius:999px; background:#dff2ea; color:#176b53; font-weight:800; }
+.project-version-note { margin:0; overflow-wrap:anywhere; font-size:.9rem; }
+.project-note-editor summary { cursor:pointer; font-size:.85rem; font-weight:700; color:#176b53; }
+.project-note-form { display:grid; gap:.4rem; margin-top:.5rem; }
+.project-note-form input { width:100%; min-width:0; padding:.5rem; border:1px solid #cddfe4; border-radius:.5rem; }
+.project-note-form button { justify-self:start; }
+.project-note-status { font-size:.8rem; }
 .project-version-form { display:flex; align-items:end; gap:1rem; flex-wrap:wrap; margin:1rem 0; }
 .project-version-form .project-history-order { flex-basis:100%; }
 .project-comparison { border-top:1px solid #d5e3e8; margin-top:1.5rem; padding-top:1.5rem; }
