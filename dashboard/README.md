@@ -51,8 +51,12 @@ later uploads; they can be cleared without changing model predictions.
 chart shows overall accuracy (classification) or MAE (regression) in saved
 version order. For classification, choose an actual class to plot its accuracy
 across versions. The panel also shows every earlier version compared with the
-latest, the full per-class table, and up to 100 changed samples. Higher accuracy
-and lower MAE are better; chart axes show the plotted range.
+latest as rows with comparison bars, the full per-class table, and up to 100
+changed samples. For classification, green bars count wrong-to-correct samples
+and orange bars count correct-to-wrong samples on a shared scale. For
+regression, a green or orange bar shows the magnitude of the MAE change on a
+shared scale. Higher accuracy and lower MAE are better; chart axes show the
+plotted range.
 **Download timeline summary** saves a readable text file with version names,
 notes, metrics, the latest-versus-earlier changes, and class changes when
 available. It contains aggregate results only; model files and individual
@@ -64,7 +68,7 @@ another historical pair. Saving a different baseline updates this default.
 Use **Inspect Vn** beside any earlier version to see that specific pair's
 class accuracy changes and changed predictions (or absolute-error changes for
 regression). To inspect two historical versions, choose the earlier and later
-versions above the table and click **Inspect selected pair**. For image
+versions above the comparison bars and click **Inspect selected pair**. For image
 classification projects, the changed-sample rows also
 show thumbnails from the saved image ZIP. The ZIP can contain previews for only
 some rows; rows without a saved preview show a dash. The pair detail is

@@ -45,6 +45,21 @@
 .project-pair-picker { display:flex; align-items:end; gap:.75rem; flex-wrap:wrap; margin:1rem 0 1.5rem; }
 .project-pair-picker label { display:grid; gap:.35rem; min-width:12rem; max-width:18rem; flex:1; font-weight:700; }
 .project-pair-picker select { width:100%; padding:.55rem; border:1px solid #cddfe4; border-radius:.5rem; background:#fff; }
+.project-pair-chart { display:grid; gap:.75rem; margin:1rem 0; }
+.project-pair-chart > .table-note { margin:0 0 .25rem; }
+.project-pair-row { display:grid; grid-template-columns:minmax(11rem,1.2fr) minmax(8rem,.7fr) minmax(15rem,2fr) auto; gap:1rem; align-items:center; padding:.9rem 1rem; border:1px solid #d5e3e8; border-radius:.7rem; background:#fff; }
+.project-pair-row-heading { display:grid; gap:.2rem; min-width:0; }
+.project-pair-filename { color:var(--muted); font-size:.85rem; overflow-wrap:anywhere; }
+.project-pair-change { white-space:nowrap; }
+.project-pair-bars { display:grid; gap:.45rem; min-width:0; }
+.project-pair-bar-line { display:grid; grid-template-columns:7.5rem minmax(3rem,1fr) 3.4rem; gap:.5rem; align-items:center; font-size:.84rem; }
+.project-pair-bar-label { color:var(--muted); }
+.project-pair-bar-track { display:block; height:.7rem; border-radius:999px; background:#e5edef; overflow:hidden; }
+.project-pair-bar-fill { display:block; height:100%; border-radius:999px; }
+.project-pair-improved { background:#248567; }
+.project-pair-regressed { background:#e8753c; }
+.project-pair-bar-value { text-align:right; font-variant-numeric:tabular-nums; }
+.project-pair-row > .secondary-action { white-space:nowrap; }
 .project-baseline-summary { margin:1rem 0; padding:1rem; border:1px solid #b9ded2; border-left:4px solid #248567; border-radius:.8rem; background:#f2faf7; }
 .project-baseline-summary h4 { margin:0 0 .4rem; }
 .project-baseline-summary p { margin:.3rem 0 .8rem; }
@@ -69,4 +84,6 @@
 .project-sample-filters, .project-sample-pages { display:flex; gap:.8rem; align-items:end; flex-wrap:wrap; margin:.9rem 0; }
 .project-sample-filters label { display:grid; gap:.3rem; font-weight:700; }
 .project-sample-filters select { min-width:12rem; padding:.55rem; border:1px solid #cddfe4; border-radius:.5rem; background:#fff; }
+@media(max-width:900px) { .project-pair-row { grid-template-columns:minmax(9rem,1fr) minmax(8rem,1fr); } .project-pair-bars { grid-column:1 / -1; } .project-pair-row > .secondary-action { justify-self:start; } }
 @media(max-width:700px) { .project-form { grid-template-columns:1fr; } }
+@media(max-width:480px) { .project-pair-row { grid-template-columns:1fr; } .project-pair-bars { grid-column:auto; } .project-pair-bar-line { grid-template-columns:6.8rem minmax(2rem,1fr) 3.4rem; } }
