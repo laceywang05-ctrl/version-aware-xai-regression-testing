@@ -43,9 +43,12 @@ saved CSV before appending the batch; if one fails, none of that batch is saved.
 The total request size is limited to 200 MB by the local server.
 Restarting the local server preserves the project history.
 
-**Compare saved versions** opens a result panel only when requested. It shows
-the version metric trend, every earlier version compared with the latest,
-class accuracy trends for classification, and up to 100 changed samples.
+**Compare saved versions** opens a result panel only when requested. Its line
+chart shows overall accuracy (classification) or MAE (regression) in saved
+version order. For classification, choose an actual class to plot its accuracy
+across versions. The panel also shows every earlier version compared with the
+latest, the full per-class table, and up to 100 changed samples. Higher accuracy
+and lower MAE are better; chart axes show the plotted range.
 Use **Inspect Vn** beside any earlier version to see that specific pair's
 class accuracy changes and changed predictions (or absolute-error changes for
 regression). For image classification projects, the changed-sample rows also
