@@ -51,7 +51,9 @@ latest, the full per-class table, and up to 100 changed samples. Higher accuracy
 and lower MAE are better; chart axes show the plotted range.
 Use **Inspect Vn** beside any earlier version to see that specific pair's
 class accuracy changes and changed predictions (or absolute-error changes for
-regression). For image classification projects, the changed-sample rows also
+regression). To inspect two historical versions, choose the earlier and later
+versions above the table and click **Inspect selected pair**. For image
+classification projects, the changed-sample rows also
 show thumbnails from the saved image ZIP. The ZIP can contain previews for only
 some rows; rows without a saved preview show a dash. The pair detail is
 calculated from the saved prediction snapshots. Filter classification rows by

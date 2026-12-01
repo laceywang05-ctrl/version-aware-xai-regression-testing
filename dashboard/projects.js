@@ -158,11 +158,44 @@
     }));
     const pairBox = node("div", "project-pair-results");
     pairBox.append(node("h4", "", `V${report.target_version} versus earlier versions`));
+    const pairDetail = node("div", "project-pair-detail");
+    const pairPicker = node("div", "project-pair-picker");
+    const earlierLabel = node("label", "", "Earlier version");
+    const earlierSelect = node("select", "");
+    const laterLabel = node("label", "", "Later version");
+    const laterSelect = node("select", "");
+    versions.slice(0, -1).forEach((version) => {
+      const option = node("option", "", `V${version.number} · ${version.filename}`);
+      option.value = String(version.number);
+      earlierSelect.append(option);
+    });
+    versions.slice(1).forEach((version) => {
+      const option = node("option", "", `V${version.number} · ${version.filename}`);
+      option.value = String(version.number);
+      laterSelect.append(option);
+    });
+    earlierSelect.value = String(versions.at(-2).number);
+    laterSelect.value = String(versions.at(-1).number);
+    const syncLaterVersion = () => {
+      const earlier = Number(earlierSelect.value);
+      Array.from(laterSelect.options).forEach((option) => { option.disabled = Number(option.value) <= earlier; });
+      if (Number(laterSelect.value) <= earlier) laterSelect.value = String(earlier + 1);
+    };
+    earlierSelect.addEventListener("change", syncLaterVersion);
+    syncLaterVersion();
+    earlierLabel.append(earlierSelect);
+    laterLabel.append(laterSelect);
+    const inspectPair = node("button", "secondary-action", "Inspect selected pair");
+    inspectPair.type = "button";
+    inspectPair.addEventListener("click", () => loadPairDetail(
+      pairDetail, project.id, Number(earlierSelect.value), Number(laterSelect.value), {}, inspectPair,
+    ));
+    pairPicker.append(earlierLabel, laterLabel, inspectPair);
+    pairBox.append(node("p", "table-note", "Choose any earlier and later saved versions for a detailed comparison."), pairPicker);
     const pairTable = node("table", "comparison-table");
     const pairHead = node("tr");
     (project.task === "classification" ? ["Earlier version", "Accuracy change", "Wrong → correct", "Correct → wrong", "Detail"] : ["Earlier version", "MAE change (negative is better)", "Detail"]).forEach((label) => pairHead.append(node("th", "", label)));
     pairTable.append(pairHead);
-    const pairDetail = node("div", "project-pair-detail");
     report.comparisons.forEach((item) => {
       const row = node("tr");
       row.append(node("td", "", `V${item.against_version}`));
@@ -176,6 +209,9 @@
       const action = node("button", "secondary-action", `Inspect V${item.against_version}`);
       action.type = "button";
       action.addEventListener("click", async () => {
+        earlierSelect.value = String(item.against_version);
+        laterSelect.value = String(report.target_version);
+        syncLaterVersion();
         await loadPairDetail(pairDetail, project.id, item.against_version, report.target_version, {}, action);
       });
       const actionCell = node("td");
