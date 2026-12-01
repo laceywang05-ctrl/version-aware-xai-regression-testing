@@ -1,0 +1,26 @@
+.project-picker { display:flex; gap:1rem; align-items:center; flex-wrap:wrap; margin:1rem 0; }
+.project-picker label { font-weight:800; }
+.project-picker select { min-width:15rem; padding:.75rem; border:1px solid #cddfe4; border-radius:.65rem; background:white; }
+.project-picker span { color:var(--muted); }
+.project-create-panel { border:1px solid #d5e3e8; border-radius:1rem; padding:1rem; margin:1rem 0; }
+.project-create-panel summary { cursor:pointer; font-weight:800; }
+.project-form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; margin-top:1rem; }
+.project-form label, .project-version-form label { display:flex; flex-direction:column; gap:.4rem; font-weight:700; }
+.project-form input, .project-form select, .project-version-form input { max-width:100%; padding:.6rem; border:1px solid #d5e3e8; border-radius:.5rem; }
+.project-form .project-trust, .project-version-form .project-trust { flex-direction:row; align-items:center; }
+.project-form button { justify-self:start; }
+.project-timeline { display:flex; gap:1rem; overflow:auto; padding:1rem 0; }
+.project-version { flex:0 0 13rem; display:flex; flex-direction:column; gap:.5rem; padding:1rem; border:1px solid #d5e3e8; border-top:4px solid #228168; border-radius:.9rem; background:#f8fbfc; }
+.project-version strong { overflow-wrap:anywhere; }
+.project-version span { color:var(--muted); font-size:.86rem; }
+.project-version b { color:#166f5a; }
+.project-version-form { display:flex; align-items:end; gap:1rem; flex-wrap:wrap; margin:1rem 0; }
+.project-comparison { border-top:1px solid #d5e3e8; margin-top:1.5rem; padding-top:1.5rem; }
+.project-trend { display:grid; gap:.55rem; margin:1rem 0 2rem; }
+.project-trend-row { display:grid; grid-template-columns:3rem minmax(5rem,1fr) 10rem; gap:.7rem; align-items:center; }
+.project-trend-track { height:.8rem; background:#e4eff0; border-radius:1rem; }
+.project-trend-bar { height:100%; background:#248567; border-radius:1rem; }
+.project-class-results, .project-samples { margin-top:1.5rem; }
+.project-gain { color:#168060; font-weight:800; }
+.project-loss { color:#b84a23; font-weight:800; }
+@media(max-width:700px) { .project-form { grid-template-columns:1fr; } .project-trend-row { grid-template-columns:2rem minmax(4rem,1fr) 7rem; } }

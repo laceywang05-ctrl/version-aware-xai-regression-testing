@@ -1,0 +1,86 @@
+import json
+import tempfile
+import unittest
+from io import BytesIO
+from pathlib import Path
+
+import joblib
+import pandas as pd
+from sklearn.dummy import DummyClassifier, DummyRegressor
+from sklearn.tree import DecisionTreeClassifier
+
+from xai_regression.projects import ProjectStore
+
+
+def model_bytes(model):
+    output = BytesIO()
+    joblib.dump(model, output)
+    return output.getvalue()
+
+
+class ProjectStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.store = ProjectStore(self.root)
+        self.frame = pd.DataFrame({"sample_id": [f"case-{i}" for i in range(8)], "x": [0, 0, 0, 0, 1, 1, 1, 1], "target": [0, 0, 0, 0, 1, 1, 1, 1]})
+        self.features = self.frame[["x"]]
+        self.labels = self.frame["target"]
+        self.dataset = ("samples.csv", self.frame.to_csv(index=False).encode())
+        self.manifest = json.dumps({"task": "classification", "label_column": "target", "id_column": "sample_id", "feature_columns": ["x"], "trusted_model_files": True}).encode()
+
+    def test_create_add_and_compare_survive_restart(self):
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        candidate = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Melissa", task="classification", dataset=self.dataset, manifest=self.manifest, model=("baseline.joblib", model_bytes(baseline)))
+        self.assertEqual(project["versions"][0]["metrics"]["accuracy"], 0.5)
+        updated = self.store.add_version(project["id"], ("tree.joblib", model_bytes(candidate)))
+        self.assertEqual(updated["versions"][1]["metrics"]["accuracy"], 1.0)
+        reopened = ProjectStore(self.root)
+        self.assertEqual(len(reopened.list_projects()), 1)
+        result = reopened.compare(project["id"])
+        self.assertEqual(result["target_version"], 2)
+        self.assertEqual(result["class_trends"]["1"][0]["accuracy"], 0.0)
+        self.assertEqual(result["class_trends"]["1"][1]["accuracy"], 1.0)
+        self.assertEqual(result["comparisons"][0]["improved"], 4)
+        self.assertEqual(result["comparisons"][0]["regressed"], 0)
+        self.assertEqual(len(result["sample_changes"]), 4)
+        self.assertEqual(result["sample_changes"][0]["sample_id"], "case-4")
+
+    def test_projects_are_isolated_and_bad_version_is_not_saved(self):
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        first = self.store.create_project(name="Melissa", task="classification", dataset=self.dataset, manifest=self.manifest, model=("base.joblib", model_bytes(baseline)))
+        second = self.store.create_project(name="Other", task="classification", dataset=self.dataset, manifest=self.manifest, model=("base.joblib", model_bytes(baseline)))
+        bad = DummyClassifier(strategy="most_frequent").fit(pd.DataFrame({"other": [0, 1], "extra": [0, 1]}), [0, 1])
+        with self.assertRaisesRegex(ValueError, "expects 2 features"):
+            self.store.add_version(first["id"], ("bad.joblib", model_bytes(bad)))
+        self.assertEqual(len(self.store.get_project(first["id"])["versions"]), 1)
+        self.assertEqual(len(self.store.get_project(second["id"])["versions"]), 1)
+        with self.assertRaisesRegex(ValueError, "Invalid project ID"):
+            self.store.get_project("../elsewhere")
+
+    def test_tenth_version_compares_with_all_nine_earlier_versions(self):
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        candidate = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Timeline", task="classification", dataset=self.dataset, manifest=self.manifest, model=("v1.joblib", model_bytes(baseline)))
+        for number in range(2, 10):
+            self.store.add_version(project["id"], (f"v{number}.joblib", model_bytes(baseline)))
+        self.store.add_version(project["id"], ("v10.joblib", model_bytes(candidate)))
+        report = ProjectStore(self.root).compare(project["id"])
+        self.assertEqual(report["target_version"], 10)
+        self.assertEqual(len(report["comparisons"]), 9)
+        self.assertTrue(all(item["improved"] == 4 and item["regressed"] == 0 for item in report["comparisons"]))
+        self.assertEqual(len(report["class_trends"]["1"]), 10)
+
+    def test_regression_timeline_uses_saved_dataset(self):
+        frame = pd.DataFrame({"sample_id": ["a", "b", "c"], "x": [1, 2, 3], "target": [2.0, 3.0, 4.0]})
+        manifest = json.dumps({"task": "regression", "label_column": "target", "id_column": "sample_id", "feature_columns": ["x"], "trusted_model_files": True}).encode()
+        model = DummyRegressor(strategy="mean").fit(frame[["x"]], frame["target"])
+        project = self.store.create_project(name="Regression", task="regression", dataset=("data.csv", frame.to_csv(index=False).encode()), manifest=manifest, model=("mean.joblib", model_bytes(model)))
+        self.assertEqual(project["versions"][0]["metrics"]["mae"], 2 / 3)
+        self.assertEqual(self.store.compare(project["id"])["sample_changes"][0]["sample_id"], "a")
+
+
+if __name__ == "__main__":
+    unittest.main()
