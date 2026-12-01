@@ -1,8 +1,10 @@
 import json
+import base64
 import tempfile
 import unittest
 from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 
 import joblib
 import pandas as pd
@@ -87,6 +89,38 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(result["sample_changes"][0]["transition"], "wrong_to_correct")
         with self.assertRaisesRegex(ValueError, "earlier version"):
             self.store.compare_pair(project["id"], 2)
+
+    def test_saved_images_follow_changed_samples(self):
+        image = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p4QAAAAASUVORK5CYII=")
+        frame = self.frame.assign(image_filename=[f"images/{sample_id}.png" for sample_id in self.frame.sample_id])
+        dataset = ("samples.csv", frame.to_csv(index=False).encode())
+        manifest = json.dumps({"task": "classification", "label_column": "target", "id_column": "sample_id", "image_column": "image_filename", "feature_columns": ["x"], "trusted_model_files": True}).encode()
+        archive_bytes = BytesIO()
+        with ZipFile(archive_bytes, "w") as archive:
+            for filename in frame.image_filename:
+                archive.writestr(filename, image)
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        candidate = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Images", task="classification", dataset=dataset, manifest=manifest, model=("baseline.joblib", model_bytes(baseline)), images=("images.zip", archive_bytes.getvalue()))
+        self.store.add_version(project["id"], ("tree.joblib", model_bytes(candidate)))
+        reopened = ProjectStore(self.root)
+        detail = reopened.compare_pair(project["id"], 1)
+        self.assertTrue(detail["has_images"])
+        sample_id = detail["sample_changes"][0]["sample_id"]
+        self.assertEqual(reopened.get_sample_image(project["id"], sample_id), ("image/png", image))
+        with self.assertRaisesRegex(ValueError, "Sample not found"):
+            reopened.get_sample_image(project["id"], "unknown")
+        partial_frame = frame.copy()
+        partial_frame.loc[0, "image_filename"] = ""
+        partial_dataset = ("samples.csv", partial_frame.to_csv(index=False).encode())
+        partial_project = self.store.create_project(name="Partial images", task="classification", dataset=partial_dataset, manifest=manifest, model=("baseline.joblib", model_bytes(baseline)), images=("images.zip", archive_bytes.getvalue()))
+        with self.assertRaisesRegex(ValueError, "Sample not found"):
+            self.store.get_sample_image(partial_project["id"], "case-0")
+        missing_archive = BytesIO()
+        with ZipFile(missing_archive, "w") as archive:
+            archive.writestr("images/case-0.png", image)
+        with self.assertRaisesRegex(ValueError, "missing a CSV-referenced image"):
+            self.store.create_project(name="Missing", task="classification", dataset=dataset, manifest=manifest, model=("baseline.joblib", model_bytes(baseline)), images=("images.zip", missing_archive.getvalue()))
 
     def test_imports_ordered_history_then_adds_next_model(self):
         baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)

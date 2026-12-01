@@ -337,6 +337,18 @@ def _handler_class(
                         result = project_store.compare_pair(
                             segments[2], int(earlier), int(requested) if requested else None
                         )
+                    elif len(segments) == 4 and segments[3] == "image":
+                        sample_id = parse_qs(parsed.query).get("sample_id", [None])[0]
+                        if sample_id is None:
+                            raise ValueError("Choose a sample image to inspect.")
+                        media_type, payload = project_store.get_sample_image(segments[2], sample_id)
+                        self.send_response(200)
+                        self.send_header("Content-Type", media_type)
+                        self.send_header("Content-Length", str(len(payload)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(payload)
+                        return
                     else:
                         self._send_json(404, {"error": "Unknown API route."})
                         return
