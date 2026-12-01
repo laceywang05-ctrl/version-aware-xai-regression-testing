@@ -8,7 +8,9 @@ from email.policy import default
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
+
+from xai_regression.projects import ProjectStore
 
 from xai_regression.upload_comparison import (
     compare_upload_payloads,
@@ -35,6 +37,7 @@ REGRESSION_COMPARE_ROUTE = "/api/regression/compare"
 REGRESSION_OVERVIEW_ROUTE = "/api/regression/overview"
 REGRESSION_VALIDATE_ROUTE = "/api/regression/validate"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+PROJECTS_ROUTE = "/api/projects"
 
 
 def parse_multipart_form(content_type: str, payload: bytes) -> dict[str, tuple[str, bytes]]:
@@ -156,6 +159,7 @@ def _handler_class(
     benchmark_paths: list[Path],
     portfolio_path: Path | None,
     robustness_path: Path | None,
+    project_store: ProjectStore,
 ):
     class DashboardRequestHandler(SimpleHTTPRequestHandler):
         def _send_json(self, status: int, value: object) -> None:
@@ -169,6 +173,14 @@ def _handler_class(
 
         def do_POST(self):  # noqa: N802 - inherited HTTP method name
             route = urlparse(self.path).path
+            project_id = None
+            project_operation = None
+            segments = route.strip("/").split("/")
+            if route == PROJECTS_ROUTE:
+                project_operation = "create"
+            elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "versions":
+                project_id = segments[2]
+                project_operation = "version"
             if route not in {
                 CLASSIFICATION_COMPARE_ROUTE,
                 CLASSIFICATION_EXPLANATION_ROUTE,
@@ -177,7 +189,7 @@ def _handler_class(
                 REGRESSION_COMPARE_ROUTE,
                 REGRESSION_OVERVIEW_ROUTE,
                 REGRESSION_VALIDATE_ROUTE,
-            }:
+            } and project_operation is None:
                 self._send_json(404, {"error": "Unknown API route."})
                 return
             try:
@@ -190,6 +202,30 @@ def _handler_class(
                     self.headers.get("Content-Type", ""),
                     self.rfile.read(length),
                 )
+                if project_operation == "create":
+                    required = {"name", "task", "dataset", "manifest", "model"}
+                    missing = sorted(required - fields.keys())
+                    if missing:
+                        raise ValueError("Missing project fields: " + ", ".join(missing))
+                    if fields.get("trusted", ("", b""))[1] != b"on":
+                        raise ValueError("Confirm that the local model files are trusted.")
+                    result = project_store.create_project(
+                        name=fields["name"][1].decode("utf-8"),
+                        task=fields["task"][1].decode("utf-8"),
+                        dataset=fields["dataset"],
+                        manifest=fields["manifest"][1],
+                        model=fields["model"],
+                        images=fields.get("images"),
+                    )
+                    self._send_json(201, result)
+                    return
+                if project_operation == "version":
+                    if "model" not in fields:
+                        raise ValueError("Upload one model for the new version.")
+                    if fields.get("trusted", ("", b""))[1] != b"on":
+                        raise ValueError("Confirm that the local model file is trusted.")
+                    self._send_json(201, project_store.add_version(project_id, fields["model"]))
+                    return
                 required = {"dataset", "manifest"}
                 if route in {CLASSIFICATION_COMPARE_ROUTE, CLASSIFICATION_EXPLANATION_ROUTE, REGRESSION_COMPARE_ROUTE}:
                     required.update({"model_v1", "model_v2"})
@@ -264,7 +300,26 @@ def _handler_class(
                 )
 
         def do_GET(self):  # noqa: N802 - inherited HTTP method name
-            route = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            route = parsed.path
+            if route == PROJECTS_ROUTE:
+                self._send_json(200, {"projects": project_store.list_projects()})
+                return
+            segments = route.strip("/").split("/")
+            if len(segments) >= 3 and segments[:2] == ["api", "projects"]:
+                try:
+                    if len(segments) == 3:
+                        result = project_store.get_project(segments[2])
+                    elif len(segments) == 4 and segments[3] == "compare":
+                        requested = parse_qs(parsed.query).get("version", [None])[0]
+                        result = project_store.compare(segments[2], int(requested) if requested else None)
+                    else:
+                        self._send_json(404, {"error": "Unknown API route."})
+                        return
+                    self._send_json(200, result)
+                except ValueError as error:
+                    self._send_json(400, {"error": str(error)})
+                return
             if route == REPORT_ROUTE:
                 payload = report_path.read_bytes()
                 self.send_response(200)
@@ -321,6 +376,7 @@ def serve_dashboard(
     robustness_path: str | Path | None = None,
     host: str = "127.0.0.1",
     port: int = 8000,
+    projects_dir: str | Path | None = None,
 ) -> None:
     """Serve the dashboard and expose the selected report at a fixed route."""
     report = validate_report_file(report_path)
@@ -331,7 +387,10 @@ def serve_dashboard(
     if not (dashboard / "index.html").is_file():
         raise FileNotFoundError(f"Dashboard directory is invalid: {dashboard}")
     handler = partial(
-        _handler_class(report, benchmarks, portfolio, robustness),
+        _handler_class(
+            report, benchmarks, portfolio, robustness,
+            ProjectStore(projects_dir or dashboard.parent / "artifacts" / "projects"),
+        ),
         directory=str(dashboard),
     )
     try:

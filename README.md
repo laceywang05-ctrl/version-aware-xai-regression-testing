@@ -224,6 +224,16 @@ changing the pair reuses the dataset and optional images already selected in
 the browser. Because loading joblib can execute Python, only trusted model
 files should be used.
 
+For a continuing study, use **Projects and model timeline** at the top of the
+upload page. Create a project once with the labelled dataset, manifest, and V1
+model. Each later visit needs only one new trusted model file; the local server
+evaluates it on the saved dataset and adds V2, V3, and so on. Project histories
+are kept separately under `artifacts/projects/` and survive server restarts.
+Click **Compare saved versions** to compare the latest model with every earlier
+version. Earlier one-off uploads were not saved and need their original files
+to be added to a project. See [dashboard/README.md](dashboard/README.md) for
+the complete local workflow.
+
 Before execution, the selection summary shows the task, dataset, model count,
 manifest source, and exact V1/V2 filenames. A preflight check then runs every
 uploaded model against the shared feature columns and blocks comparison with an

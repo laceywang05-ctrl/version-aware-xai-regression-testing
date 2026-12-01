@@ -1,0 +1,218 @@
+"""Persistent local projects with a fixed evaluation set and version history."""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+import numpy as np
+from sklearn.metrics import f1_score
+
+from xai_regression.provenance import artifact_fingerprint
+from xai_regression.regression_comparison import _regression_metrics, parse_regression_manifest
+from xai_regression.upload_comparison import (
+    _json_value,
+    load_uploaded_dataset,
+    load_uploaded_model,
+    parse_manifest,
+    validate_model_features,
+)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _safe_name(name: str) -> str:
+    value = name.strip()
+    if not value or len(value) > 100 or any(ord(char) < 32 for char in value):
+        raise ValueError("Project name must contain 1 to 100 printable characters.")
+    return value
+
+
+def _features_and_labels(task: str, dataset: tuple[str, bytes], manifest_bytes: bytes):
+    contract = parse_manifest(manifest_bytes) if task == "classification" else parse_regression_manifest(manifest_bytes)
+    frame = load_uploaded_dataset(dataset[1], dataset[0])
+    if contract.label_column not in frame:
+        raise ValueError(f"Dataset is missing label column: {contract.label_column}.")
+    if contract.id_column and contract.id_column not in frame:
+        raise ValueError(f"Dataset is missing id column: {contract.id_column}.")
+    image_column = getattr(contract, "image_column", None)
+    if image_column and image_column not in frame:
+        raise ValueError(f"Dataset is missing image column: {image_column}.")
+    excluded = {contract.label_column, contract.id_column, image_column}
+    names = list(contract.feature_columns) if contract.feature_columns else [str(column) for column in frame.columns if column not in excluded]
+    missing = [name for name in names if name not in frame]
+    if missing:
+        raise ValueError("Dataset is missing feature columns: " + ", ".join(missing[:10]))
+    if not names:
+        raise ValueError("No model feature columns were selected.")
+    ids = frame[contract.id_column].tolist() if contract.id_column else list(range(len(frame)))
+    if len({str(_json_value(value)) for value in ids}) != len(ids):
+        raise ValueError("Sample IDs must be unique for a version timeline.")
+    return contract, frame.loc[:, names], frame[contract.label_column].to_numpy(), [str(_json_value(value)) for value in ids]
+
+
+def _score(task: str, model_file: tuple[str, bytes], features, labels, ids) -> dict:
+    model = load_uploaded_model(model_file[1], model_file[0])
+    validate_model_features(model, features)
+    try:
+        predictions = np.asarray(model.predict(features))
+    except Exception as error:
+        raise ValueError("The model could not predict on this project's fixed dataset.") from error
+    if predictions.shape != labels.shape:
+        raise ValueError("The model must return one prediction per dataset row.")
+    if task == "regression":
+        try:
+            actual = labels.astype(float)
+            predicted = predictions.astype(float)
+        except (TypeError, ValueError) as error:
+            raise ValueError("Regression labels and predictions must be numeric.") from error
+        if not np.isfinite(actual).all() or not np.isfinite(predicted).all():
+            raise ValueError("Regression labels and predictions must be finite.")
+        metrics = _regression_metrics(actual, predicted)
+        rows = [{"sample_id": ids[i], "actual": float(actual[i]), "prediction": float(predicted[i])} for i in range(len(ids))]
+        class_metrics = []
+    else:
+        actual = [str(_json_value(value)) for value in labels]
+        predicted = [str(_json_value(value)) for value in predictions]
+        metrics = {
+            "accuracy": float(np.mean(np.asarray(actual) == np.asarray(predicted))),
+            "macro_f1": float(f1_score(actual, predicted, average="macro", zero_division=0)),
+        }
+        class_metrics = []
+        for label in dict.fromkeys(actual):
+            mask = np.asarray(actual) == label
+            class_metrics.append({"label": label, "count": int(mask.sum()), "accuracy": float(np.mean(np.asarray(predicted)[mask] == label))})
+        rows = [{"sample_id": ids[i], "actual": actual[i], "prediction": predicted[i]} for i in range(len(ids))]
+    return {"metrics": metrics, "class_metrics": class_metrics, "predictions": rows}
+
+
+class ProjectStore:
+    """Store trusted local model files and evaluation snapshots outside the web root."""
+
+    def __init__(self, root: str | Path):
+        self.root = Path(root).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+
+    def _directory(self, project_id: str) -> Path:
+        if not re.fullmatch(r"[0-9a-f]{32}", project_id):
+            raise ValueError("Invalid project ID.")
+        directory = self.root / project_id
+        if not (directory / "project.json").is_file():
+            raise ValueError("Project not found.")
+        return directory
+
+    def _read(self, directory: Path) -> dict:
+        return json.loads((directory / "project.json").read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _write(path: Path, value: dict) -> None:
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(path)
+
+    def list_projects(self) -> list[dict]:
+        projects = []
+        for path in self.root.glob("*/project.json"):
+            try:
+                projects.append(self._read(path.parent))
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+        return sorted(projects, key=lambda item: item["created_at"])
+
+    def get_project(self, project_id: str) -> dict:
+        return self._read(self._directory(project_id))
+
+    def create_project(self, *, name: str, task: str, dataset: tuple[str, bytes], manifest: bytes, model: tuple[str, bytes], images: tuple[str, bytes] | None = None) -> dict:
+        name = _safe_name(name)
+        if task not in {"classification", "regression"}:
+            raise ValueError("Task must be classification or regression.")
+        if task == "regression" and images:
+            raise ValueError("Image ZIP is only supported for classification projects.")
+        contract, features, labels, ids = _features_and_labels(task, dataset, manifest)
+        if task == "classification" and getattr(contract, "image_column", None) and not images:
+            raise ValueError("Upload an image ZIP when manifest image_column is set.")
+        scored = _score(task, model, features, labels, ids)
+        project_id = uuid4().hex
+        created = _now()
+        version = {"number": 1, "filename": model[0], "created_at": created, "fingerprint": artifact_fingerprint(*model), "metrics": scored["metrics"], "class_metrics": scored["class_metrics"]}
+        metadata = {"id": project_id, "name": name, "task": task, "created_at": created, "dataset": artifact_fingerprint(*dataset), "sample_count": len(ids), "feature_count": len(features.columns), "versions": [version]}
+        with self._lock:
+            with TemporaryDirectory(dir=self.root) as temporary:
+                path = Path(temporary)
+                (path / "dataset.csv").write_bytes(dataset[1])
+                (path / "manifest.json").write_bytes(manifest)
+                (path / "v1.joblib").write_bytes(model[1])
+                if images:
+                    (path / "images.zip").write_bytes(images[1])
+                self._write(path / "v1_predictions.json", {"rows": scored["predictions"]})
+                self._write(path / "project.json", metadata)
+                path.rename(self.root / project_id)
+        return metadata
+
+    def add_version(self, project_id: str, model: tuple[str, bytes]) -> dict:
+        with self._lock:
+            directory = self._directory(project_id)
+            metadata = self._read(directory)
+            dataset = (metadata["dataset"]["filename"], (directory / "dataset.csv").read_bytes())
+            manifest = (directory / "manifest.json").read_bytes()
+            _, features, labels, ids = _features_and_labels(metadata["task"], dataset, manifest)
+            scored = _score(metadata["task"], model, features, labels, ids)
+            number = len(metadata["versions"]) + 1
+            version = {"number": number, "filename": model[0], "created_at": _now(), "fingerprint": artifact_fingerprint(*model), "metrics": scored["metrics"], "class_metrics": scored["class_metrics"]}
+            (directory / f"v{number}.joblib").write_bytes(model[1])
+            self._write(directory / f"v{number}_predictions.json", {"rows": scored["predictions"]})
+            metadata["versions"].append(version)
+            self._write(directory / "project.json", metadata)
+            return metadata
+
+    def compare(self, project_id: str, target: int | None = None) -> dict:
+        metadata = self.get_project(project_id)
+        versions = metadata["versions"]
+        if not versions:
+            raise ValueError("Project has no versions.")
+        if target is None:
+            target = len(versions)
+        if target < 1 or target > len(versions):
+            raise ValueError("Version not found.")
+        directory = self._directory(project_id)
+        records = [json.loads((directory / f"v{version['number']}_predictions.json").read_text(encoding="utf-8"))["rows"] for version in versions]
+        reference = records[target - 1]
+        class_trends: dict[str, list[dict]] = {}
+        sample_changes = []
+        for i, row in enumerate(reference):
+            actual = row["actual"]
+            predictions = [record[i]["prediction"] for record in records]
+            if any(record[i]["sample_id"] != row["sample_id"] or record[i]["actual"] != actual for record in records):
+                raise ValueError("Saved version predictions are not aligned to the project dataset.")
+            if metadata["task"] == "classification":
+                correct = [prediction == actual for prediction in predictions]
+                if len(set(correct)) > 1 or len(set(predictions)) > 1:
+                    sample_changes.append({"sample_id": row["sample_id"], "actual": actual, "predictions": predictions, "correct": correct})
+            else:
+                errors = [abs(prediction - actual) for prediction in predictions]
+                sample_changes.append({"sample_id": row["sample_id"], "actual": actual, "predictions": predictions, "absolute_errors": errors, "change_from_first": errors[target - 1] - errors[0]})
+        if metadata["task"] == "classification":
+            for version in versions:
+                for item in version["class_metrics"]:
+                    class_trends.setdefault(item["label"], []).append({"version": version["number"], "accuracy": item["accuracy"], "count": item["count"]})
+            comparisons = []
+            for version, earlier in zip(versions, records):
+                if version["number"] == target:
+                    continue
+                improved = sum(old["prediction"] != old["actual"] and new["prediction"] == new["actual"] for old, new in zip(earlier, reference))
+                regressed = sum(old["prediction"] == old["actual"] and new["prediction"] != new["actual"] for old, new in zip(earlier, reference))
+                comparisons.append({"against_version": version["number"], "improved": improved, "regressed": regressed, "accuracy_change": versions[target - 1]["metrics"]["accuracy"] - version["metrics"]["accuracy"]})
+            persistent_weak_classes = [label for label, points in class_trends.items() if all(point["accuracy"] < 0.8 for point in points)]
+        else:
+            sample_changes.sort(key=lambda item: abs(item["change_from_first"]), reverse=True)
+            comparisons = [{"against_version": version["number"], "mae_change": versions[target - 1]["metrics"]["mae"] - version["metrics"]["mae"]} for version in versions if version["number"] != target]
+            persistent_weak_classes = []
+        return {"project": metadata, "target_version": target, "comparisons": comparisons, "class_trends": class_trends, "persistent_weak_classes": persistent_weak_classes, "sample_change_total": len(sample_changes), "sample_changes": sample_changes[:100]}

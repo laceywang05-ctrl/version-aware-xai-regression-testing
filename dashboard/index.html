@@ -9,6 +9,7 @@
     />
     <title>XAI Regression Monitor</title>
     <link rel="stylesheet" href="styles.css?v=20261116-1" />
+    <link rel="stylesheet" href="projects.css?v=20261201-1" />
   </head>
   <body>
     <header class="site-header">
@@ -253,6 +254,30 @@
       </div>
 
       <div id="upload-view" class="dashboard-view">
+        <section id="project-workspace" class="content-section project-workspace" aria-labelledby="project-workspace-heading">
+          <div class="section-heading"><div><p class="eyebrow">Saved local workspaces</p><h2 id="project-workspace-heading">Projects and model timeline</h2></div><p>Create a project once. After that, upload only its next trusted model version.</p></div>
+          <div class="project-picker"><label for="project-selector">Current project</label><select id="project-selector"><option value="">Choose a project</option></select><span id="project-storage-note">Projects are saved on this computer by the local dashboard server.</span></div>
+          <details id="create-project-panel" class="project-create-panel"><summary>Create a new project</summary>
+            <form id="create-project-form" class="project-form">
+              <label>Project name<input name="name" required maxlength="100" placeholder="e.g. Melissa" /></label>
+              <label>Task<select name="task"><option value="classification">Classification</option><option value="regression">Regression</option></select></label>
+              <label>Labelled dataset (.csv)<input name="dataset" type="file" accept=".csv" required /></label>
+              <label>Manifest (.json)<input name="manifest" type="file" accept=".json" required /></label>
+              <label>First trusted model (.joblib)<input name="model" type="file" accept=".joblib" required /></label>
+              <label>Sample images (.zip, optional)<input name="images" type="file" accept=".zip" /></label>
+              <label class="project-trust"><input id="project-trust" name="trusted" type="checkbox" required /> I trust these local model files.</label>
+              <button type="submit" class="primary-action">Create project and evaluate V1</button>
+            </form>
+          </details>
+          <div id="project-detail" hidden>
+            <p id="project-context" class="table-note"></p>
+            <div id="project-timeline" class="project-timeline" aria-label="Saved model versions"></div>
+            <form id="add-version-form" class="project-version-form"><label>Upload the next trusted model only<input name="model" type="file" accept=".joblib" required /></label><label class="project-trust"><input id="version-trust" name="trusted" type="checkbox" required /> I trust this local model file.</label><button type="submit" class="primary-action">Evaluate and save new version</button></form>
+            <button id="compare-project-versions" type="button" class="secondary-action">Compare saved versions</button>
+            <div id="project-comparison" class="project-comparison" hidden></div>
+          </div>
+          <p id="project-message" role="status" aria-live="polite"></p>
+        </section>
         <section class="content-section upload-intro" aria-labelledby="upload-heading">
           <div class="section-heading">
             <div>
@@ -262,7 +287,7 @@
             <p>Run trusted model versions on the same labelled samples and inspect exactly which predictions or numeric errors changed.</p>
           </div>
           <div class="local-warning">
-            <strong>Local prototype:</strong> only load <code>.joblib</code> files that you trust. Files are processed in memory by the local server and are not saved.
+            <strong>Local prototype:</strong> only load <code>.joblib</code> files that you trust. One-off comparisons are processed in memory; projects above save their files and results locally.
           </div>
           <p class="upload-method-note">The other dashboard tabs show built-in SHAP/LIME research results. This upload workflow chooses an explanation method from the model's capabilities; adding sample images lets you inspect spatial maps but does not determine the method by itself.</p>
         </section>
@@ -801,8 +826,9 @@
 
     <footer>
       <span>FYP prototype</span>
-      <span>Local processing · Uploaded files are not persisted</span>
+      <span>Local processing · Saved projects remain on this computer</span>
     </footer>
     <script src="app.js?v=20261116-1" defer></script>
+    <script src="projects.js?v=20261201-1" defer></script>
   </body>
 </html>

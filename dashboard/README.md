@@ -23,8 +23,30 @@ To serve the latest generated unified report automatically, run:
 PYTHONPATH=src python -m xai_regression serve
 ```
 
-The local server exposes only the selected report at a fixed read-only route.
-It binds to `127.0.0.1` by default and does not upload report data externally.
+The local server exposes the selected report and the upload/project APIs. It
+binds to `127.0.0.1` by default and does not upload data externally.
+
+## Saved projects and model timeline
+
+Run `PYTHONPATH=src python -m xai_regression serve` and open the upload page.
+Use **Create a new project** once to supply its name, task, labelled CSV,
+manifest, optional image ZIP, and first trusted `.joblib` model. The server
+evaluates V1 on that fixed dataset and stores the files and prediction snapshot
+under `artifacts/projects/<project-id>/` outside the dashboard's static web
+root. The `artifacts/` directory is ignored by Git. Later, choose the same
+project and upload only one new trusted `.joblib` model. The server checks its
+feature layout, evaluates it on the saved CSV, and adds the next version.
+Restarting the local server preserves the project history.
+
+**Compare saved versions** opens a result panel only when requested. It shows
+the version metric trend, every earlier version compared with the latest,
+class accuracy trends for classification, and up to 100 changed samples.
+Different projects have independent datasets and histories. Historical one-off
+uploads were never persisted and cannot be recovered automatically; add their
+original model files as versions in a new project if available. Saved projects
+contain trusted serialized models and possibly sensitive datasets, so keep the
+local `artifacts/projects` directory private. This local feature is not an
+authenticated public upload service.
 
 The server also exposes an initial `POST /api/regression/compare` endpoint for
 two trusted `.joblib` regressors. It returns MAE, RMSE, R², paired improvement
@@ -56,8 +78,9 @@ The preparation command accepts the official CIFAR-10 Python archive directly.
 
 Download the example manifest from the page and edit it to match the CSV. Both
 models must expose `predict()` and accept the same selected features. Optional
-`predict_proba()` output is shown as confidence. Uploaded files are processed
-in memory and are not persisted by the local server.
+`predict_proba()` output is shown as confidence. One-off comparison files are
+processed in memory and are not persisted by the local server. Files submitted
+through **Saved projects** are persisted locally.
 
 The sample table also provides confidence-risk triage. The browser defaults to
 80% as the high-confidence boundary, and users can change it after a comparison
