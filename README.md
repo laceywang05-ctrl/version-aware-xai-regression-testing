@@ -226,8 +226,9 @@ files should be used.
 
 For a continuing study, use **Projects and model timeline** at the top of the
 upload page. Create a project once with the labelled dataset, manifest, and V1
-model. Each later visit needs only one new trusted model file; the local server
-evaluates it on the saved dataset and adds V2, V3, and so on. Project histories
+model. Historical models can be included at creation. Later, upload one or more
+new trusted models in order; the local server evaluates all of them on the saved
+dataset and appends V2, V3, and so on. Project histories
 are kept separately under `artifacts/projects/` and survive server restarts.
 Click **Compare saved versions** to compare the latest model with every earlier
 version. Earlier one-off uploads were not saved and need their original files

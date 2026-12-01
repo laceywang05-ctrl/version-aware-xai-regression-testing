@@ -11,8 +11,11 @@
   const historyInput = document.querySelector("#project-history-files");
   const historyOrder = document.querySelector("#project-history-order");
   const versionForm = document.querySelector("#add-version-form");
+  const newModelInput = document.querySelector("#project-new-models");
+  const newModelOrder = document.querySelector("#project-new-model-order");
   let selected = null;
   let historicalFiles = [];
+  let newModelFiles = [];
 
   async function request(url, options) {
     const response = await fetch(url, options);
@@ -33,33 +36,42 @@
     return task === "regression" ? `MAE ${result.toFixed(3)}` : `Accuracy ${result.toFixed(1)}%`;
   }
 
-  function renderHistoryOrder() {
-    historyOrder.replaceChildren();
-    historicalFiles.forEach((file, index) => {
+  function renderFileOrder(files, container, startNumber) {
+    container.replaceChildren();
+    files.forEach((file, index) => {
       const row = node("div", "project-history-row");
-      row.append(node("strong", "", `V${index + 2}`), node("span", "", file.name));
+      row.append(node("strong", "", `V${index + startNumber}`), node("span", "", file.name));
       for (const [label, direction] of [["↑", -1], ["↓", 1]]) {
         const button = node("button", "secondary-action", label);
         button.type = "button";
         button.setAttribute("aria-label", `Move ${file.name} ${direction < 0 ? "earlier" : "later"}`);
-        button.disabled = index + direction < 0 || index + direction >= historicalFiles.length;
+        button.disabled = index + direction < 0 || index + direction >= files.length;
         button.addEventListener("click", () => {
-          [historicalFiles[index], historicalFiles[index + direction]] = [historicalFiles[index + direction], historicalFiles[index]];
-          renderHistoryOrder();
+          [files[index], files[index + direction]] = [files[index + direction], files[index]];
+          renderFileOrder(files, container, startNumber);
         });
         row.append(button);
       }
-      historyOrder.append(row);
+      container.append(row);
     });
   }
 
   historyInput.addEventListener("change", () => {
     historicalFiles = Array.from(historyInput.files).sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true }));
-    renderHistoryOrder();
+    renderFileOrder(historicalFiles, historyOrder, 2);
+  });
+  newModelInput.addEventListener("change", () => {
+    newModelFiles = Array.from(newModelInput.files).sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true }));
+    renderFileOrder(newModelFiles, newModelOrder, (selected?.versions.length || 0) + 1);
   });
 
   function renderProject(project) {
+    if (selected?.id !== project.id) {
+      versionForm.reset();
+      newModelFiles = [];
+    }
     selected = project;
+    renderFileOrder(newModelFiles, newModelOrder, project.versions.length + 1);
     detail.hidden = false;
     comparison.hidden = true;
     comparison.replaceChildren();
@@ -251,10 +263,6 @@
   });
   createForm.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (historicalFiles.length > 19) {
-      message.textContent = "Choose at most 19 additional historical models.";
-      return;
-    }
     const button = createForm.querySelector('button[type="submit"]');
     button.disabled = true;
     message.textContent = `Creating project and evaluating ${historicalFiles.length + 1} saved versions…`;
@@ -265,24 +273,29 @@
       await refresh(project.id);
       createForm.reset();
       historicalFiles = [];
-      renderHistoryOrder();
+      renderFileOrder(historicalFiles, historyOrder, 2);
       document.querySelector("#create-project-panel").open = false;
-      message.textContent = `${project.versions.length} versions saved locally. Next time, upload only a new model.`;
+      message.textContent = `${project.versions.length} versions saved locally. You can upload one or more new versions later.`;
     } catch (error) { message.textContent = error.message; }
     finally { button.disabled = false; }
   });
   versionForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (!selected) return;
+    if (!newModelFiles.length) { message.textContent = "Choose at least one new model."; return; }
     const button = versionForm.querySelector('button[type="submit"]');
     button.disabled = true;
-    message.textContent = `Evaluating the new model on ${selected.sample_count} saved samples…`;
+    message.textContent = `Evaluating ${newModelFiles.length} new model${newModelFiles.length === 1 ? "" : "s"} on ${selected.sample_count} saved samples…`;
     try {
-      const project = await request(`/api/projects/${selected.id}/versions`, { method: "POST", body: new FormData(versionForm) });
+      const formData = new FormData(versionForm);
+      newModelFiles.forEach((file, index) => formData.append(`model_${index + 1}`, file));
+      const project = await request(`/api/projects/${selected.id}/versions`, { method: "POST", body: formData });
       renderProject(project);
       versionForm.reset();
+      newModelFiles = [];
+      renderFileOrder(newModelFiles, newModelOrder, project.versions.length + 1);
       await refresh(project.id);
-      message.textContent = `V${project.versions.length} saved. Click “Compare saved versions” to inspect changes.`;
+      message.textContent = `Saved through V${project.versions.length}. Click “Compare saved versions” to compare the latest with all earlier versions.`;
     } catch (error) { message.textContent = error.message; }
     finally { button.disabled = false; }
   });

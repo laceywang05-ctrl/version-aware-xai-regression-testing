@@ -140,8 +140,6 @@ class ProjectStore:
         if task == "classification" and getattr(contract, "image_column", None) and not images:
             raise ValueError("Upload an image ZIP when manifest image_column is set.")
         models = [model, *(history_models or [])]
-        if len(models) > 20:
-            raise ValueError("A project can import at most 20 model versions at once.")
         # Evaluate every model before creating the project, so a bad historical
         # model never leaves behind a partial timeline.
         scores = [_score(task, item, features, labels, ids) for item in models]
@@ -167,20 +165,46 @@ class ProjectStore:
         return metadata
 
     def add_version(self, project_id: str, model: tuple[str, bytes]) -> dict:
+        """Keep the single-model API available for existing callers."""
+        return self.add_versions(project_id, [model])
+
+    def add_versions(self, project_id: str, models: list[tuple[str, bytes]]) -> dict:
+        """Evaluate and append an ordered batch against the fixed project data."""
+        if not models:
+            raise ValueError("Upload at least one model for the new versions.")
         with self._lock:
             directory = self._directory(project_id)
             metadata = self._read(directory)
             dataset = (metadata["dataset"]["filename"], (directory / "dataset.csv").read_bytes())
             manifest = (directory / "manifest.json").read_bytes()
             _, features, labels, ids = _features_and_labels(metadata["task"], dataset, manifest)
-            scored = _score(metadata["task"], model, features, labels, ids)
-            number = len(metadata["versions"]) + 1
-            version = {"number": number, "filename": model[0], "created_at": _now(), "fingerprint": artifact_fingerprint(*model), "metrics": scored["metrics"], "class_metrics": scored["class_metrics"]}
-            (directory / f"v{number}.joblib").write_bytes(model[1])
-            self._write(directory / f"v{number}_predictions.json", {"rows": scored["predictions"]})
-            metadata["versions"].append(version)
-            self._write(directory / "project.json", metadata)
-            return metadata
+            # Check every model before publishing any new version.
+            scores = [_score(metadata["task"], model, features, labels, ids) for model in models]
+            first_number = len(metadata["versions"]) + 1
+            created = _now()
+            versions = [
+                {"number": number, "filename": model[0], "created_at": created, "fingerprint": artifact_fingerprint(*model), "metrics": scored["metrics"], "class_metrics": scored["class_metrics"]}
+                for number, (model, scored) in enumerate(zip(models, scores), start=first_number)
+            ]
+            updated = {**metadata, "versions": [*metadata["versions"], *versions]}
+            written = []
+            try:
+                with TemporaryDirectory(dir=directory) as temporary:
+                    staging = Path(temporary)
+                    for version, model, scored in zip(versions, models, scores):
+                        number = version["number"]
+                        (staging / f"v{number}.joblib").write_bytes(model[1])
+                        self._write(staging / f"v{number}_predictions.json", {"rows": scored["predictions"]})
+                    for item in staging.iterdir():
+                        destination = directory / item.name
+                        item.replace(destination)
+                        written.append(destination)
+                    self._write(directory / "project.json", updated)
+            except Exception:
+                for path in written:
+                    path.unlink(missing_ok=True)
+                raise
+            return updated
 
     def compare(self, project_id: str, target: int | None = None) -> dict:
         metadata = self.get_project(project_id)

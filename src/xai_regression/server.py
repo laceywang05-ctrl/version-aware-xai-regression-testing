@@ -227,11 +227,19 @@ def _handler_class(
                     self._send_json(201, result)
                     return
                 if project_operation == "version":
-                    if "model" not in fields:
-                        raise ValueError("Upload one model for the new version.")
                     if fields.get("trusted", ("", b""))[1] != b"on":
-                        raise ValueError("Confirm that the local model file is trusted.")
-                    self._send_json(201, project_store.add_version(project_id, fields["model"]))
+                        raise ValueError("Confirm that the local model files are trusted.")
+                    model_keys = [key for key in fields if key.startswith("model_")]
+                    if model_keys:
+                        expected = {f"model_{number}" for number in range(1, len(model_keys) + 1)}
+                        if set(model_keys) != expected or "model" in fields:
+                            raise ValueError("New models must have consecutive version positions.")
+                        models = [fields[f"model_{number}"] for number in range(1, len(model_keys) + 1)]
+                    elif "model" in fields:
+                        models = [fields["model"]]
+                    else:
+                        raise ValueError("Upload at least one model for the new versions.")
+                    self._send_json(201, project_store.add_versions(project_id, models))
                     return
                 required = {"dataset", "manifest"}
                 if route in {CLASSIFICATION_COMPARE_ROUTE, CLASSIFICATION_EXPLANATION_ROUTE, REGRESSION_COMPARE_ROUTE}:
