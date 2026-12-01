@@ -31,7 +31,11 @@ binds to `127.0.0.1` by default and does not upload data externally.
 Run `PYTHONPATH=src python -m xai_regression serve` and open the upload page.
 Use **Create a new project** once to supply its name, task, labelled CSV,
 manifest, optional image ZIP, and first trusted `.joblib` model. The server
-evaluates V1 on that fixed dataset and stores the files and prediction snapshot
+also accepts up to 19 historical models at creation. Review their displayed
+V2, V3, … order and use the arrow buttons to correct it before submitting.
+Every model is evaluated on the fixed dataset before the project is saved, so
+an incompatible historical model does not create a partial project. The server
+stores the files and prediction snapshots
 under `artifacts/projects/<project-id>/` outside the dashboard's static web
 root. The `artifacts/` directory is ignored by Git. Later, choose the same
 project and upload only one new trusted `.joblib` model. The server checks its

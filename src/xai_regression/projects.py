@@ -130,7 +130,7 @@ class ProjectStore:
     def get_project(self, project_id: str) -> dict:
         return self._read(self._directory(project_id))
 
-    def create_project(self, *, name: str, task: str, dataset: tuple[str, bytes], manifest: bytes, model: tuple[str, bytes], images: tuple[str, bytes] | None = None) -> dict:
+    def create_project(self, *, name: str, task: str, dataset: tuple[str, bytes], manifest: bytes, model: tuple[str, bytes], images: tuple[str, bytes] | None = None, history_models: list[tuple[str, bytes]] | None = None) -> dict:
         name = _safe_name(name)
         if task not in {"classification", "regression"}:
             raise ValueError("Task must be classification or regression.")
@@ -139,20 +139,29 @@ class ProjectStore:
         contract, features, labels, ids = _features_and_labels(task, dataset, manifest)
         if task == "classification" and getattr(contract, "image_column", None) and not images:
             raise ValueError("Upload an image ZIP when manifest image_column is set.")
-        scored = _score(task, model, features, labels, ids)
+        models = [model, *(history_models or [])]
+        if len(models) > 20:
+            raise ValueError("A project can import at most 20 model versions at once.")
+        # Evaluate every model before creating the project, so a bad historical
+        # model never leaves behind a partial timeline.
+        scores = [_score(task, item, features, labels, ids) for item in models]
         project_id = uuid4().hex
         created = _now()
-        version = {"number": 1, "filename": model[0], "created_at": created, "fingerprint": artifact_fingerprint(*model), "metrics": scored["metrics"], "class_metrics": scored["class_metrics"]}
-        metadata = {"id": project_id, "name": name, "task": task, "created_at": created, "dataset": artifact_fingerprint(*dataset), "sample_count": len(ids), "feature_count": len(features.columns), "versions": [version]}
+        versions = [
+            {"number": number, "filename": item[0], "created_at": created, "fingerprint": artifact_fingerprint(*item), "metrics": score["metrics"], "class_metrics": score["class_metrics"]}
+            for number, (item, score) in enumerate(zip(models, scores), start=1)
+        ]
+        metadata = {"id": project_id, "name": name, "task": task, "created_at": created, "dataset": artifact_fingerprint(*dataset), "sample_count": len(ids), "feature_count": len(features.columns), "versions": versions}
         with self._lock:
             with TemporaryDirectory(dir=self.root) as temporary:
                 path = Path(temporary)
                 (path / "dataset.csv").write_bytes(dataset[1])
                 (path / "manifest.json").write_bytes(manifest)
-                (path / "v1.joblib").write_bytes(model[1])
                 if images:
                     (path / "images.zip").write_bytes(images[1])
-                self._write(path / "v1_predictions.json", {"rows": scored["predictions"]})
+                for number, (item, score) in enumerate(zip(models, scores), start=1):
+                    (path / f"v{number}.joblib").write_bytes(item[1])
+                    self._write(path / f"v{number}_predictions.json", {"rows": score["predictions"]})
                 self._write(path / "project.json", metadata)
                 path.rename(self.root / project_id)
         return metadata

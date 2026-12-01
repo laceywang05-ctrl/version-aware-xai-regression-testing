@@ -88,6 +88,32 @@ class ProjectStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "earlier version"):
             self.store.compare_pair(project["id"], 2)
 
+    def test_imports_ordered_history_then_adds_only_next_model(self):
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        candidate = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(
+            name="Timeline", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(baseline)),
+            history_models=[("v2.joblib", model_bytes(candidate)), ("v3.joblib", model_bytes(baseline))],
+        )
+        self.assertEqual([version["filename"] for version in project["versions"]], ["v1.joblib", "v2.joblib", "v3.joblib"])
+        self.assertEqual([version["metrics"]["accuracy"] for version in project["versions"]], [0.5, 1.0, 0.5])
+        self.store.add_version(project["id"], ("v4.joblib", model_bytes(candidate)))
+        reopened = ProjectStore(self.root)
+        self.assertEqual(len(reopened.compare(project["id"])["comparisons"]), 3)
+        self.assertEqual(reopened.compare_pair(project["id"], 3)["summary"]["improved"], 4)
+
+    def test_failed_history_import_leaves_no_partial_project(self):
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        incompatible = DummyClassifier(strategy="most_frequent").fit(pd.DataFrame({"a": [0, 1], "b": [0, 1]}), [0, 1])
+        with self.assertRaisesRegex(ValueError, "expects 2 features"):
+            self.store.create_project(
+                name="Broken", task="classification", dataset=self.dataset,
+                manifest=self.manifest, model=("v1.joblib", model_bytes(baseline)),
+                history_models=[("bad.joblib", model_bytes(incompatible))],
+            )
+        self.assertEqual(self.store.list_projects(), [])
+
     def test_regression_timeline_uses_saved_dataset(self):
         frame = pd.DataFrame({"sample_id": ["a", "b", "c"], "x": [1, 2, 3], "target": [2.0, 3.0, 4.0]})
         manifest = json.dumps({"task": "regression", "label_column": "target", "id_column": "sample_id", "feature_columns": ["x"], "trusted_model_files": True}).encode()
