@@ -175,7 +175,8 @@
       option.value = String(version.number);
       laterSelect.append(option);
     });
-    earlierSelect.value = String(versions.at(-2).number);
+    const savedBaseline = () => versions.find((version) => version.number === Number(project.baseline_version)) || versions[0];
+    earlierSelect.value = String(savedBaseline().number);
     laterSelect.value = String(versions.at(-1).number);
     const syncLaterVersion = () => {
       const earlier = Number(earlierSelect.value);
@@ -198,7 +199,26 @@
       Number(earlierSelect.value), Number(laterSelect.value), inspectPair,
     ));
     pairPicker.append(earlierLabel, laterLabel, inspectPair);
-    pairBox.append(node("p", "table-note", "Choose any earlier and later saved versions for a detailed comparison."), pairPicker);
+    const baselineSummary = node("div", "project-baseline-summary");
+    const drawSavedBaselineSummary = () => {
+      const baseline = savedBaseline();
+      const latest = versions.at(-1);
+      const result = report.comparisons.find((item) => item.against_version === baseline.number);
+      baselineSummary.replaceChildren(node("h4", "", `Saved baseline V${baseline.number} → latest V${latest.number}`));
+      if (project.task === "classification") {
+        const change = (latest.metrics.accuracy - baseline.metrics.accuracy) * 100;
+        baselineSummary.append(node("p", "", `Accuracy ${(baseline.metrics.accuracy * 100).toFixed(1)}% → ${(latest.metrics.accuracy * 100).toFixed(1)}% (${change > 0 ? "+" : ""}${change.toFixed(1)} pp). ${result.improved} wrong → correct; ${result.regressed} correct → wrong.`));
+      } else {
+        const change = latest.metrics.mae - baseline.metrics.mae;
+        baselineSummary.append(node("p", "", `MAE ${baseline.metrics.mae.toFixed(3)} → ${latest.metrics.mae.toFixed(3)} (${change > 0 ? "+" : ""}${change.toFixed(3)}; lower is better).`));
+      }
+      const action = node("button", "secondary-action", "Inspect saved baseline and latest");
+      action.type = "button";
+      action.addEventListener("click", () => inspectSavedPair(baseline.number, latest.number, action));
+      baselineSummary.append(action);
+    };
+    drawSavedBaselineSummary();
+    pairBox.append(baselineSummary, node("p", "table-note", "Choose any earlier and later saved versions for a detailed comparison."), pairPicker);
     const pairTable = node("table", "comparison-table");
     const pairHead = node("tr");
     (project.task === "classification" ? ["Earlier version", "Accuracy change", "Wrong → correct", "Correct → wrong", "Detail"] : ["Earlier version", "MAE change (negative is better)", "Detail"]).forEach((label) => pairHead.append(node("th", "", label)));
@@ -327,6 +347,12 @@
           });
         }
         baselineMessage.textContent = `Saved baseline: V${updated.baseline_version}. New versions will continue to use this reference.`;
+        earlierSelect.value = String(updated.baseline_version);
+        laterSelect.value = String(versions.at(-1).number);
+        syncLaterVersion();
+        pairDetail.dataset.requestId = String((Number(pairDetail.dataset.requestId) || 0) + 1);
+        pairDetail.replaceChildren();
+        drawSavedBaselineSummary();
         drawBaseline();
       } catch (error) {
         baselineSelect.value = previous;

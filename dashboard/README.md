@@ -49,6 +49,10 @@ version order. For classification, choose an actual class to plot its accuracy
 across versions. The panel also shows every earlier version compared with the
 latest, the full per-class table, and up to 100 changed samples. Higher accuracy
 and lower MAE are better; chart axes show the plotted range.
+The summary at the top compares the project's saved baseline with the latest
+version on the same samples. The pair picker starts with those two versions;
+use **Inspect saved baseline and latest** for their sample details, or choose
+another historical pair. Saving a different baseline updates this default.
 Use **Inspect Vn** beside any earlier version to see that specific pair's
 class accuracy changes and changed predictions (or absolute-error changes for
 regression). To inspect two historical versions, choose the earlier and later
