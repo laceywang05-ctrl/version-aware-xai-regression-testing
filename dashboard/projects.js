@@ -233,12 +233,25 @@
     const sampleTable = node("table", "comparison-table");
     const header = node("tr");
     (report.task === "classification"
-      ? ["Sample", "Actual", `V${oldVersion.number}`, `V${newVersion.number}`, "Transition"]
+      ? [...(report.has_images ? ["Image"] : []), "Sample", "Actual", `V${oldVersion.number}`, `V${newVersion.number}`, "Transition"]
       : ["Sample", "Actual", `V${oldVersion.number} prediction`, `V${newVersion.number} prediction`, "Absolute error change"])
       .forEach((label) => header.append(node("th", "", label)));
     sampleTable.append(header);
     report.sample_changes.forEach((item) => {
       const row = node("tr");
+      if (report.has_images) {
+        const cell = node("td", "");
+        if (item.has_image) {
+          const thumbnail = node("img", "project-sample-image");
+          thumbnail.src = `/api/projects/${selected.id}/image?sample_id=${encodeURIComponent(item.sample_id)}`;
+          thumbnail.alt = `Sample ${item.sample_id}`;
+          thumbnail.loading = "lazy";
+          cell.append(thumbnail);
+        } else {
+          cell.textContent = "—";
+        }
+        row.append(cell);
+      }
       row.append(node("td", "", item.sample_id), node("td", "", String(item.actual)),
         node("td", "", String(item.old_prediction)), node("td", "", String(item.new_prediction)));
       if (report.task === "classification") {

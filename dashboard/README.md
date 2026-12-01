@@ -48,7 +48,10 @@ the version metric trend, every earlier version compared with the latest,
 class accuracy trends for classification, and up to 100 changed samples.
 Use **Inspect Vn** beside any earlier version to see that specific pair's
 class accuracy changes and changed predictions (or absolute-error changes for
-regression). The pair detail is calculated from the saved prediction snapshots.
+regression). For image classification projects, the changed-sample rows also
+show thumbnails from the saved image ZIP. The ZIP can contain previews for only
+some rows; rows without a saved preview show a dash. The pair detail is
+calculated from the saved prediction snapshots.
 Different projects have independent datasets and histories. Historical one-off
 uploads were never persisted and cannot be recovered automatically; add their
 original model files as versions in a new project if available. Saved projects

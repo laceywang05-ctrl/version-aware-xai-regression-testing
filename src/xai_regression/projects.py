@@ -6,9 +6,10 @@ import json
 import re
 import threading
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from uuid import uuid4
+from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 from sklearn.metrics import f1_score
@@ -16,8 +17,11 @@ from sklearn.metrics import f1_score
 from xai_regression.provenance import artifact_fingerprint
 from xai_regression.regression_comparison import _regression_metrics, parse_regression_manifest
 from xai_regression.upload_comparison import (
+    IMAGE_MEDIA_TYPES,
+    MAX_IMAGE_BYTES,
     _json_value,
     load_uploaded_dataset,
+    load_uploaded_images,
     load_uploaded_model,
     parse_manifest,
     validate_model_features,
@@ -100,6 +104,7 @@ class ProjectStore:
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        self._image_names: dict[str, dict[str, str]] = {}
 
     def _directory(self, project_id: str) -> Path:
         if not re.fullmatch(r"[0-9a-f]{32}", project_id):
@@ -130,6 +135,53 @@ class ProjectStore:
     def get_project(self, project_id: str) -> dict:
         return self._read(self._directory(project_id))
 
+    def _sample_image_names(self, project_id: str) -> dict[str, str]:
+        directory = self._directory(project_id)
+        metadata = self._read(directory)
+        if metadata["task"] != "classification" or not (directory / "images.zip").is_file():
+            raise ValueError("This project has no sample images.")
+        manifest = (directory / "manifest.json").read_bytes()
+        contract = parse_manifest(manifest)
+        if not contract.image_column:
+            raise ValueError("This project has no sample images.")
+        image_names = self._image_names.get(project_id)
+        if image_names is None:
+            dataset = (metadata["dataset"]["filename"], (directory / "dataset.csv").read_bytes())
+            frame = load_uploaded_dataset(dataset[1], dataset[0])
+            rows = json.loads((directory / "v1_predictions.json").read_text(encoding="utf-8"))["rows"]
+            if len(frame) != len(rows):
+                raise ValueError("Saved sample images are not aligned to the project dataset.")
+            image_names = {
+                str(row["sample_id"]): str(name)
+                for row, name in zip(rows, frame[contract.image_column])
+                if str(name).strip() and str(name).lower() != "nan"
+            }
+            self._image_names[project_id] = image_names
+        return image_names
+
+    def get_sample_image(self, project_id: str, sample_id: str) -> tuple[str, bytes]:
+        """Return one saved display image without extracting the archive."""
+        directory = self._directory(project_id)
+        image_names = self._sample_image_names(project_id)
+        filename = image_names.get(sample_id)
+        if filename is None:
+            raise ValueError("Sample not found in this project.")
+        path = PurePosixPath(filename)
+        if path.is_absolute() or ".." in path.parts or filename != path.as_posix():
+            raise ValueError("Invalid sample image path.")
+        media_type = IMAGE_MEDIA_TYPES.get(path.suffix.lower())
+        if media_type is None:
+            raise ValueError("Unsupported sample image type.")
+        try:
+            with ZipFile(directory / "images.zip") as archive:
+                entry = archive.getinfo(filename)
+                if entry.file_size > MAX_IMAGE_BYTES:
+                    raise ValueError("Sample image exceeds the 2 MB limit.")
+                content = archive.read(entry)
+        except (BadZipFile, KeyError) as error:
+            raise ValueError("Sample image is missing from the archive.") from error
+        return media_type, content
+
     def create_project(self, *, name: str, task: str, dataset: tuple[str, bytes], manifest: bytes, model: tuple[str, bytes], images: tuple[str, bytes] | None = None, history_models: list[tuple[str, bytes]] | None = None) -> dict:
         name = _safe_name(name)
         if task not in {"classification", "regression"}:
@@ -139,6 +191,14 @@ class ProjectStore:
         contract, features, labels, ids = _features_and_labels(task, dataset, manifest)
         if task == "classification" and getattr(contract, "image_column", None) and not images:
             raise ValueError("Upload an image ZIP when manifest image_column is set.")
+        if images:
+            if not getattr(contract, "image_column", None):
+                raise ValueError("Manifest requires image_column when an image ZIP is uploaded.")
+            available_images = load_uploaded_images(images[1], images[0])
+            frame = load_uploaded_dataset(dataset[1], dataset[0])
+            missing = [str(name) for name in frame[contract.image_column] if str(name).strip() and str(name).lower() != "nan" and str(name) not in available_images]
+            if missing:
+                raise ValueError(f"Image archive is missing a CSV-referenced image: {missing[0]}.")
         models = [model, *(history_models or [])]
         # Evaluate every model before creating the project, so a bad historical
         # model never leaves behind a partial timeline.
@@ -312,9 +372,16 @@ class ProjectStore:
                     })
             samples.sort(key=lambda item: abs(item["error_change"]), reverse=True)
             summary = {"improved": improved, "regressed": regressed}
+        shown = samples[:100]
+        has_images = (directory / "images.zip").is_file()
+        if has_images:
+            image_names = self._sample_image_names(project_id)
+            for sample in shown:
+                sample["has_image"] = sample["sample_id"] in image_names
         return {
             "task": metadata["task"], "against_version": versions[against - 1],
             "target_version": versions[target - 1], "summary": summary,
+            "has_images": has_images,
             "class_changes": class_changes, "sample_change_total": len(samples),
-            "sample_changes": samples[:100],
+            "sample_changes": shown,
         }

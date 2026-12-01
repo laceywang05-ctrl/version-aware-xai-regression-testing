@@ -231,7 +231,8 @@ new trusted models in order; the local server evaluates all of them on the saved
 dataset and appends V2, V3, and so on. Project histories
 are kept separately under `artifacts/projects/` and survive server restarts.
 Click **Compare saved versions** to compare the latest model with every earlier
-version. Earlier one-off uploads were not saved and need their original files
+version. When the project has an image ZIP, pair detail shows each available
+sample thumbnail next to its earlier and newer predictions. Earlier one-off uploads were not saved and need their original files
 to be added to a project. See [dashboard/README.md](dashboard/README.md) for
 the complete local workflow.
 
