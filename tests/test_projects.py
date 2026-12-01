@@ -90,6 +90,20 @@ class ProjectStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "earlier version"):
             self.store.compare_pair(project["id"], 2)
 
+    def test_pair_detail_can_inspect_two_historical_versions(self):
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        candidate = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="History", task="classification", dataset=self.dataset, manifest=self.manifest, model=("v1.joblib", model_bytes(baseline)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(candidate)))
+        self.store.add_version(project["id"], ("v3.joblib", model_bytes(baseline)))
+        historical = self.store.compare_pair(project["id"], 1, target=2)
+        self.assertEqual(historical["target_version"]["number"], 2)
+        self.assertEqual(historical["summary"]["improved"], 4)
+        self.assertEqual(historical["summary"]["regressed"], 0)
+        later = self.store.compare_pair(project["id"], 2, target=3)
+        self.assertEqual(later["summary"]["improved"], 0)
+        self.assertEqual(later["summary"]["regressed"], 4)
+
     def test_pair_detail_filters_and_pages_changed_samples(self):
         frame = pd.DataFrame({"sample_id": [f"case-{i}" for i in range(240)], "x": [0] * 120 + [1] * 120, "target": [0] * 120 + [1] * 120})
         features = frame[["x"]]

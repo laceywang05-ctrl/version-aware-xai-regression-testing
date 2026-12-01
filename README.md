@@ -236,6 +236,7 @@ selectable per-class accuracy chart for classification projects. When the
 project has an image ZIP, pair detail shows each available
 sample thumbnail next to its earlier and newer predictions. Pair detail can
 filter and page through changed samples while keeping the full-pair summary.
+Choose any earlier and later saved versions to inspect a historical pair.
 Earlier one-off uploads were not saved and need their original files
 to be added to a project. See [dashboard/README.md](dashboard/README.md) for
 the complete local workflow.
