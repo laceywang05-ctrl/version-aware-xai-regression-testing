@@ -9,6 +9,12 @@
 .project-form input, .project-form select, .project-version-form input { max-width:100%; padding:.6rem; border:1px solid #d5e3e8; border-radius:.5rem; }
 .project-form .project-trust, .project-version-form .project-trust { flex-direction:row; align-items:center; }
 .project-form button { justify-self:start; }
+.project-history-order { grid-column:1 / -1; display:grid; gap:.5rem; }
+.project-history-order:empty { display:none; }
+.project-history-row { display:flex; align-items:center; gap:.6rem; padding:.45rem .65rem; border:1px solid #d5e3e8; border-radius:.5rem; background:#f8fbfc; }
+.project-history-row strong { min-width:2.5rem; }
+.project-history-row span { flex:1; overflow-wrap:anywhere; }
+.project-history-row button { padding:.25rem .55rem; }
 .project-timeline { display:flex; gap:1rem; overflow:auto; padding:1rem 0; }
 .project-version { flex:0 0 13rem; display:flex; flex-direction:column; gap:.5rem; padding:1rem; border:1px solid #d5e3e8; border-top:4px solid #228168; border-radius:.9rem; background:#f8fbfc; }
 .project-version strong { overflow-wrap:anywhere; }

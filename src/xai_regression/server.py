@@ -209,6 +209,12 @@ def _handler_class(
                         raise ValueError("Missing project fields: " + ", ".join(missing))
                     if fields.get("trusted", ("", b""))[1] != b"on":
                         raise ValueError("Confirm that the local model files are trusted.")
+                    history_keys = [key for key in fields if key.startswith("history_")]
+                    if history_keys:
+                        expected = {f"history_{number}" for number in range(1, len(history_keys) + 1)}
+                        if set(history_keys) != expected:
+                            raise ValueError("Historical models must have consecutive version positions.")
+                    history_models = [fields[f"history_{number}"] for number in range(1, len(history_keys) + 1)]
                     result = project_store.create_project(
                         name=fields["name"][1].decode("utf-8"),
                         task=fields["task"][1].decode("utf-8"),
@@ -216,6 +222,7 @@ def _handler_class(
                         manifest=fields["manifest"][1],
                         model=fields["model"],
                         images=fields.get("images"),
+                        history_models=history_models,
                     )
                     self._send_json(201, result)
                     return
