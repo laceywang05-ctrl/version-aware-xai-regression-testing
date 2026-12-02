@@ -663,6 +663,86 @@ class ProjectStore:
                 "actual": actual, "has_image": has_image, "baseline_version": metadata.get("baseline_version", 1),
                 "history": history}
 
+    def cohort_insights(self, project_id: str, *, class_label: str | None = None,
+                        status: str | None = None, offset: int = 0, limit: int = 50) -> dict:
+        """Summarize fixed-sample outcomes across every saved version, then page cases."""
+        if offset < 0 or not 1 <= limit <= 100:
+            raise ValueError("Sample offset must be non-negative and page size must be 1 to 100.")
+        metadata = self.get_project(project_id)
+        versions = metadata["versions"]
+        if len(versions) < 2:
+            raise ValueError("Add a later version to inspect cross-version cohorts.")
+        classification = metadata["task"] == "classification"
+        allowed = {None, "never_correct", "lost_prior_success", "latest_correct"} if classification else {None, "behind_sample_best", "latest_sample_best"}
+        if status not in allowed:
+            raise ValueError("Unknown cohort status filter.")
+        if classification:
+            classes = {item["label"] for item in versions[0]["class_metrics"]}
+            if class_label is not None and class_label not in classes:
+                raise ValueError("Unknown actual class filter.")
+            class_summary = []
+            for item in versions[0]["class_metrics"]:
+                label = item["label"]
+                best = max(versions, key=lambda version: next(entry["accuracy"] for entry in version["class_metrics"] if entry["label"] == label))
+                best_accuracy = next(entry["accuracy"] for entry in best["class_metrics"] if entry["label"] == label)
+                latest_accuracy = next(entry["accuracy"] for entry in versions[-1]["class_metrics"] if entry["label"] == label)
+                class_summary.append({"label": label, "count": item["count"], "best_version": best["number"],
+                                      "best_accuracy": best_accuracy, "latest_accuracy": latest_accuracy,
+                                      "gap_to_best": best_accuracy - latest_accuracy,
+                                      "never_correct": 0, "lost_prior_success": 0, "latest_correct": 0})
+            class_lookup = {item["label"]: item for item in class_summary}
+            counts = {"never_correct": 0, "lost_prior_success": 0, "latest_correct": 0}
+        else:
+            if class_label is not None:
+                raise ValueError("Class filters are only available for classification projects.")
+            class_summary = []
+            counts = {"behind_sample_best": 0, "latest_sample_best": 0}
+        directory = self._directory(project_id)
+        records = [json.loads((directory / f"v{version['number']}_predictions.json").read_text(encoding="utf-8"))["rows"] for version in versions]
+        rows = []
+        gap_total = 0.0
+        for aligned in zip(*records, strict=True):
+            first = aligned[0]
+            if any(item["sample_id"] != first["sample_id"] or item["actual"] != first["actual"] for item in aligned):
+                raise ValueError("Saved version predictions are not aligned to the project dataset.")
+            actual = first["actual"]
+            if classification:
+                correct_versions = [index + 1 for index, item in enumerate(aligned) if item["prediction"] == actual]
+                category = "latest_correct" if len(versions) in correct_versions else "lost_prior_success" if correct_versions else "never_correct"
+                counts[category] += 1
+                class_lookup[str(actual)][category] += 1
+                row = {"sample_id": first["sample_id"], "actual": actual,
+                       "latest_prediction": aligned[-1]["prediction"], "status": category,
+                       "correct_versions": correct_versions}
+            else:
+                errors = [abs(item["prediction"] - actual) for item in aligned]
+                best_index = min(range(len(errors)), key=lambda index: (errors[index], -index))
+                gap = max(0.0, errors[-1] - errors[best_index])
+                category = "latest_sample_best" if gap <= 1e-12 else "behind_sample_best"
+                counts[category] += 1
+                gap_total += gap
+                row = {"sample_id": first["sample_id"], "actual": actual,
+                       "latest_prediction": aligned[-1]["prediction"], "status": category,
+                       "best_version": best_index + 1, "best_error": errors[best_index],
+                       "latest_error": errors[-1], "gap_to_sample_best": gap}
+            if (class_label is None or str(actual) == class_label) and (status is None or status == category):
+                rows.append(row)
+        if classification:
+            rows.sort(key=lambda item: {"never_correct": 0, "lost_prior_success": 1, "latest_correct": 2}[item["status"]])
+            class_summary.sort(key=lambda item: (-item["gap_to_best"], -item["lost_prior_success"], item["label"]))
+        else:
+            rows.sort(key=lambda item: (-item["gap_to_sample_best"], item["sample_id"]))
+        shown = [dict(item) for item in rows[offset:offset + limit]]
+        image_names = self._sample_image_names(project_id) if (directory / "images.zip").is_file() else {}
+        for item in shown:
+            item["has_image"] = item["sample_id"] in image_names
+        return {"project_id": project_id, "task": metadata["task"], "latest_version": len(versions),
+                "sample_count": len(records[0]), "counts": counts, "classes": class_summary,
+                "mean_gap_to_sample_best": gap_total / len(records[0]) if not classification else None,
+                "class_label": class_label, "status": status, "total": len(rows), "offset": offset,
+                "limit": limit, "has_more": offset + len(shown) < len(rows), "cases": shown,
+                "has_images": bool(image_names)}
+
     def compare_pair(
         self, project_id: str, against: int, target: int | None = None,
         *, status: str | None = None, class_label: str | None = None,

@@ -111,6 +111,34 @@ class ProjectStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not found"):
             self.store.sample_history(project["id"], "missing")
 
+    def test_class_cohorts_find_lost_success_and_best_class_version(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Class cohorts", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(tree)))
+        self.store.add_version(project["id"], ("v3.joblib", model_bytes(dummy)))
+        result = ProjectStore(self.root).cohort_insights(project["id"], class_label="1", status="lost_prior_success", limit=2)
+        self.assertEqual(result["counts"], {"never_correct": 0, "lost_prior_success": 4, "latest_correct": 4})
+        self.assertEqual((result["total"], len(result["cases"]), result["has_more"]), (4, 2, True))
+        self.assertEqual(result["cases"][0]["correct_versions"], [2])
+        class_one = next(item for item in result["classes"] if item["label"] == "1")
+        self.assertEqual((class_one["best_version"], class_one["best_accuracy"], class_one["latest_accuracy"]), (2, 1.0, 0.0))
+        self.assertEqual(self.store.cohort_insights(project["id"], class_label="1", status="lost_prior_success", offset=2)["cases"][0]["sample_id"], "case-6")
+        with self.assertRaisesRegex(ValueError, "Unknown cohort"):
+            self.store.cohort_insights(project["id"], status="missing")
+        with self.assertRaisesRegex(ValueError, "Unknown actual class"):
+            self.store.cohort_insights(project["id"], class_label="missing")
+
+    def test_class_cohorts_detect_samples_never_correct(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        project = self.store.create_project(name="Never correct", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(dummy)))
+        result = self.store.cohort_insights(project["id"], status="never_correct")
+        self.assertEqual(result["total"], 4)
+        self.assertEqual([item["sample_id"] for item in result["cases"]], ["case-4", "case-5", "case-6", "case-7"])
+
     def test_review_rows_are_disjoint_and_aligned(self):
         records = [
             [{"sample_id": "=1+1", "actual": "A", "prediction": "A"}, {"sample_id": "b", "actual": "B", "prediction": "A"}],
@@ -174,6 +202,8 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(review["total"], 4)
         trace = get(f"/api/projects/{project['id']}/sample?sample_id=case-4")
         self.assertEqual([point["correct"] for point in trace["history"]], [False, True])
+        cohorts = get(f"/api/projects/{project['id']}/cohorts?class=1&status=latest_correct&limit=2")
+        self.assertEqual((cohorts["total"], len(cohorts["cases"])), (4, 2))
 
     def test_backup_restores_complete_timeline_without_replacing_original(self):
         baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
@@ -367,6 +397,7 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(reopened.get_sample_image(project["id"], sample_id), ("image/png", image))
         self.assertTrue(reopened.review_cases(project["id"], category="improved")["cases"][0]["has_image"])
         self.assertTrue(reopened.sample_history(project["id"], sample_id)["has_image"])
+        self.assertTrue(reopened.cohort_insights(project["id"], class_label="1")["cases"][0]["has_image"])
         with self.assertRaisesRegex(ValueError, "Sample not found"):
             reopened.get_sample_image(project["id"], "unknown")
         partial_frame = frame.copy()
@@ -498,10 +529,22 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual([point["prediction"] for point in trace["history"]], [3.0, 4.0])
         self.assertEqual([point["absolute_error"] for point in trace["history"]], [1.0, 2.0])
         self.assertEqual(trace["history"][1]["error_change"], 1.0)
+        cohorts = ProjectStore(self.root).cohort_insights(project["id"], status="behind_sample_best")
+        self.assertEqual(cohorts["counts"], {"behind_sample_best": 2, "latest_sample_best": 1})
+        self.assertEqual(cohorts["total"], 2)
+        self.assertEqual(cohorts["cases"][0]["sample_id"], "a")
+        self.assertEqual(cohorts["cases"][0]["best_version"], 1)
+        self.assertAlmostEqual(cohorts["mean_gap_to_sample_best"], 2 / 3)
+        with self.assertRaisesRegex(ValueError, "only available for classification"):
+            self.store.cohort_insights(project["id"], class_label="1")
         self.assertEqual(self.store.compare_pair(project["id"], 1, status="improved")["sample_change_total"], 1)
         self.assertEqual(self.store.compare_pair(project["id"], 1, status="worsened")["sample_change_total"], 2)
         with self.assertRaisesRegex(ValueError, "only available for classification"):
             self.store.compare_pair(project["id"], 1, class_label="a")
+        self.store.add_version(project["id"], ("mean-again.joblib", model_bytes(model)))
+        tied = self.store.cohort_insights(project["id"], status="latest_sample_best")
+        self.assertEqual(tied["total"], 2)
+        self.assertTrue(all(item["best_version"] == 3 for item in tied["cases"]))
 
 
 if __name__ == "__main__":
