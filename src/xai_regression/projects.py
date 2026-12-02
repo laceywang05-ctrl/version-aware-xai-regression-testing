@@ -343,7 +343,25 @@ class ProjectStore:
             sample_changes.sort(key=lambda item: abs(item["change_from_first"]), reverse=True)
             comparisons = [{"against_version": version["number"], "mae_change": versions[target - 1]["metrics"]["mae"] - version["metrics"]["mae"]} for version in versions if version["number"] != target]
             persistent_weak_classes = []
-        return {"project": metadata, "target_version": target, "comparisons": comparisons, "class_trends": class_trends, "persistent_weak_classes": persistent_weak_classes, "persistent_failure_total": persistent_failure_total, "persistent_failures": persistent_failures, "sample_change_total": len(sample_changes), "sample_changes": sample_changes[:100]}
+        adjacent_changes = []
+        for index in range(1, len(versions)):
+            old_rows, new_rows = records[index - 1], records[index]
+            change = {"against_version": versions[index - 1]["number"], "target_version": versions[index]["number"]}
+            if metadata["task"] == "classification":
+                change.update({
+                    "accuracy_change": versions[index]["metrics"]["accuracy"] - versions[index - 1]["metrics"]["accuracy"],
+                    "improved": sum(old["prediction"] != old["actual"] and new["prediction"] == new["actual"] for old, new in zip(old_rows, new_rows)),
+                    "regressed": sum(old["prediction"] == old["actual"] and new["prediction"] != new["actual"] for old, new in zip(old_rows, new_rows)),
+                })
+            else:
+                error_changes = [abs(new["prediction"] - new["actual"]) - abs(old["prediction"] - old["actual"]) for old, new in zip(old_rows, new_rows)]
+                change.update({
+                    "mae_change": versions[index]["metrics"]["mae"] - versions[index - 1]["metrics"]["mae"],
+                    "improved": sum(delta < 0 for delta in error_changes),
+                    "regressed": sum(delta > 0 for delta in error_changes),
+                })
+            adjacent_changes.append(change)
+        return {"project": metadata, "target_version": target, "comparisons": comparisons, "adjacent_changes": adjacent_changes, "class_trends": class_trends, "persistent_weak_classes": persistent_weak_classes, "persistent_failure_total": persistent_failure_total, "persistent_failures": persistent_failures, "sample_change_total": len(sample_changes), "sample_changes": sample_changes[:100]}
 
     def compare_pair(
         self, project_id: str, against: int, target: int | None = None,

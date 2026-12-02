@@ -83,6 +83,10 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(report["target_version"], 10)
         self.assertEqual(len(report["comparisons"]), 9)
         self.assertTrue(all(item["improved"] == 4 and item["regressed"] == 0 for item in report["comparisons"]))
+        self.assertEqual(len(report["adjacent_changes"]), 9)
+        self.assertTrue(all(item["improved"] == 0 and item["regressed"] == 0 for item in report["adjacent_changes"][:-1]))
+        self.assertEqual(report["adjacent_changes"][-1]["improved"], 4)
+        self.assertEqual(report["adjacent_changes"][-1]["target_version"], 10)
         self.assertEqual(len(report["class_trends"]["1"]), 10)
 
     def test_pair_detail_reads_saved_classification_predictions(self):
@@ -106,6 +110,8 @@ class ProjectStoreTests(unittest.TestCase):
         project = self.store.create_project(name="History", task="classification", dataset=self.dataset, manifest=self.manifest, model=("v1.joblib", model_bytes(baseline)))
         self.store.add_version(project["id"], ("v2.joblib", model_bytes(candidate)))
         self.store.add_version(project["id"], ("v3.joblib", model_bytes(baseline)))
+        steps = self.store.compare(project["id"])["adjacent_changes"]
+        self.assertEqual([(item["improved"], item["regressed"]) for item in steps], [(4, 0), (0, 4)])
         historical = self.store.compare_pair(project["id"], 1, target=2)
         self.assertEqual(historical["target_version"]["number"], 2)
         self.assertEqual(historical["summary"]["improved"], 4)
@@ -272,6 +278,9 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(self.store.compare(project["id"])["sample_changes"][0]["sample_id"], "a")
         improved = DummyRegressor(strategy="constant", constant=4.0).fit(frame[["x"]], frame["target"])
         self.store.add_version(project["id"], ("constant.joblib", model_bytes(improved)))
+        step = self.store.compare(project["id"])["adjacent_changes"][0]
+        self.assertEqual((step["improved"], step["regressed"]), (1, 2))
+        self.assertAlmostEqual(step["mae_change"], 1 / 3)
         detail = ProjectStore(self.root).compare_pair(project["id"], 1)
         self.assertEqual(detail["summary"], {"improved": 1, "regressed": 2})
         self.assertEqual(detail["sample_change_total"], 3)

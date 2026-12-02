@@ -62,6 +62,15 @@
         lines.push(`V${item.against_version} → V${latest.number}: MAE change ${item.mae_change > 0 ? "+" : ""}${item.mae_change.toFixed(3)} (negative is better)`);
       }
     });
+    lines.push("", "Changes between consecutive saved versions");
+    report.adjacent_changes.forEach((item) => {
+      if (project.task === "classification") {
+        const delta = item.accuracy_change * 100;
+        lines.push(`V${item.against_version} → V${item.target_version}: accuracy ${delta > 0 ? "+" : ""}${delta.toFixed(1)} pp; ${item.improved} wrong → correct; ${item.regressed} correct → wrong`);
+      } else {
+        lines.push(`V${item.against_version} → V${item.target_version}: MAE change ${item.mae_change > 0 ? "+" : ""}${item.mae_change.toFixed(3)}; ${item.improved} lower-error samples; ${item.regressed} higher-error samples`);
+      }
+    });
     if (project.task === "classification") {
       lines.push("", `Class accuracy: saved baseline V${baseline.number} → latest V${latest.number}`);
       Object.entries(report.class_trends).forEach(([label, points]) => {
@@ -322,11 +331,11 @@
     const scale = project.task === "classification"
       ? Math.max(1, ...report.comparisons.flatMap((item) => [item.improved, item.regressed]))
       : Math.max(1e-12, ...report.comparisons.map((item) => Math.abs(item.mae_change)));
-    const bar = (label, value, displayValue, tone) => {
+    const bar = (label, value, displayValue, tone, barScale = scale) => {
       const line = node("div", "project-pair-bar-line");
       const track = node("span", "project-pair-bar-track");
       const fill = node("span", `project-pair-bar-fill ${tone}`);
-      fill.style.width = `${Math.max(0, Math.min(100, value / scale * 100))}%`;
+      fill.style.width = `${Math.max(0, Math.min(100, value / barScale * 100))}%`;
       track.setAttribute("aria-hidden", "true");
       track.append(fill);
       line.append(node("span", "project-pair-bar-label", label), track, node("strong", "project-pair-bar-value", displayValue));
@@ -361,6 +370,38 @@
     });
     pairBox.append(pairChart, pairDetail);
     comparison.append(pairBox);
+    const stepwise = node("details", "project-baseline-panel project-stepwise-panel");
+    stepwise.append(node("summary", "", `Step-by-step changes between versions (${report.adjacent_changes.length})`));
+    stepwise.append(node("p", "table-note", "Each row compares a saved version with the one uploaded immediately before it. Bars count samples on one shared scale; open a pair to inspect the exact cases."));
+    const stepScale = Math.max(1, ...report.adjacent_changes.flatMap((item) => [item.improved, item.regressed]));
+    const stepChart = node("div", "project-pair-chart");
+    report.adjacent_changes.forEach((item) => {
+      const row = node("div", "project-pair-row");
+      const version = versions[item.target_version - 1];
+      const heading = node("div", "project-pair-row-heading");
+      heading.append(node("strong", "", `V${item.against_version} → V${item.target_version}`));
+      heading.append(node("span", "project-pair-filename", version.filename));
+      row.append(heading);
+      const delta = project.task === "classification" ? item.accuracy_change * 100 : item.mae_change;
+      const improved = project.task === "classification" ? delta > 0 : delta < 0;
+      const worsened = project.task === "classification" ? delta < 0 : delta > 0;
+      row.append(node("strong", `project-pair-change ${improved ? "project-gain" : worsened ? "project-loss" : ""}`,
+        `${delta > 0 ? "+" : ""}${delta.toFixed(project.task === "classification" ? 1 : 3)} ${project.task === "classification" ? "pp accuracy" : "MAE"}`));
+      const bars = node("div", "project-pair-bars");
+      bars.append(bar(project.task === "classification" ? "Wrong → correct" : "Error reduced", item.improved, String(item.improved), "project-pair-improved", stepScale));
+      bars.append(bar(project.task === "classification" ? "Correct → wrong" : "Error increased", item.regressed, String(item.regressed), "project-pair-regressed", stepScale));
+      row.append(bars);
+      const action = node("button", "secondary-action", `Inspect V${item.against_version} → V${item.target_version}`);
+      action.type = "button";
+      action.addEventListener("click", async () => {
+        await inspectSavedPair(item.against_version, item.target_version, action);
+        pairDetail.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      row.append(action);
+      stepChart.append(row);
+    });
+    stepwise.append(stepChart);
+    comparison.append(stepwise);
     const baselinePanel = node("details", "project-baseline-panel");
     baselinePanel.append(node("summary", "", "Compare later versions with one baseline"));
     const baselinePicker = node("label", "project-class-picker", "Baseline version");

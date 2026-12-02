@@ -239,6 +239,8 @@ wrong samples for classification, or MAE change for regression. When the project
 has an image ZIP, pair detail shows each available
 sample thumbnail next to its earlier and newer predictions. Pair detail can
 filter and page through changed samples while keeping the full-pair summary.
+An expandable step-by-step view compares each version with the one immediately
+before it, so the effect of each new upload is visible separately.
 The saved baseline and latest version appear first in a concise result summary
 and are preselected for detailed pair review.
 Use **Download timeline summary** to save an aggregate, readable record of
