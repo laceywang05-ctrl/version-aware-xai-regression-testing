@@ -676,6 +676,123 @@
     loadCases();
   }
 
+  function renderHistoryFrontier(container, project, inspectSample) {
+    const classification = project.task === "classification";
+    const labels = classification
+      ? { newly_solved: "First time correct", newly_broken: "Newly wrong after all earlier versions were correct",
+        latest_correct_mixed: "Correct again", latest_wrong_mixed: "Wrong again",
+        always_correct: "Always correct", never_correct: "Never correct" }
+      : { new_best: "New personal best", new_worst: "New personal worst", within_history: "Within earlier error range" };
+    container.replaceChildren(node("p", "table-note", classification
+      ? "Each sample is compared with every earlier saved version on the same labelled dataset. The categories are mutually exclusive."
+      : "The latest absolute error is compared with the best and worst earlier error for each sample. A tie stays within the earlier range."));
+    const filters = node("div", "project-sample-filters");
+    const categoryLabel = node("label", "", "Latest outcome");
+    const categorySelect = node("select");
+    [["", "All outcomes"], ...Object.entries(labels)].forEach(([value, label]) => {
+      const option = node("option", "", label); option.value = value; categorySelect.append(option);
+    });
+    categoryLabel.append(categorySelect); filters.append(categoryLabel);
+    let classSelect;
+    if (classification) {
+      const classLabel = node("label", "", "Actual class");
+      classSelect = node("select");
+      const all = node("option", "", "All classes"); all.value = ""; classSelect.append(all);
+      for (const item of project.versions[0].class_metrics) {
+        const option = node("option", "", item.label); option.value = item.label; classSelect.append(option);
+      }
+      classLabel.append(classSelect); filters.append(classLabel);
+    }
+    const download = node("a", "secondary-action project-review-download", "Download matching samples (CSV)");
+    download.setAttribute("download", `project-${project.id.slice(0, 8)}-frontier.csv`);
+    const updateDownload = () => {
+      const query = new URLSearchParams();
+      if (categorySelect.value) query.set("category", categorySelect.value);
+      if (classSelect?.value) query.set("class", classSelect.value);
+      download.href = `/api/projects/${encodeURIComponent(project.id)}/frontier.csv${query.size ? `?${query}` : ""}`;
+    };
+    updateDownload();
+    container.append(filters, download);
+    const summary = node("div", "project-frontier-summary");
+    const cases = node("div", "project-frontier-cases");
+    container.append(summary, cases);
+    const load = async (offset = 0) => {
+      const requestId = String((Number(cases.dataset.requestId) || 0) + 1);
+      cases.dataset.requestId = requestId;
+      cases.replaceChildren(node("p", "table-note", "Loading saved sample outcomes…"));
+      const query = new URLSearchParams({ offset: String(offset), limit: "50" });
+      if (categorySelect.value) query.set("category", categorySelect.value);
+      if (classSelect?.value) query.set("class", classSelect.value);
+      try {
+        const result = await request(`/api/projects/${encodeURIComponent(project.id)}/frontier?${query}`);
+        if (selected?.id !== project.id || cases.dataset.requestId !== requestId) return;
+        summary.replaceChildren();
+        const tiles = node("div", "project-frontier-tiles");
+        for (const [key, label] of Object.entries(labels)) {
+          const tile = node("div", `project-frontier-tile ${key === "newly_solved" || key === "new_best" ? "project-frontier-gain" : key === "newly_broken" || key === "new_worst" ? "project-frontier-loss" : ""}`);
+          tile.append(node("strong", "", String(result.counts[key])), node("span", "", label));
+          tiles.append(tile);
+        }
+        summary.append(tiles);
+        if (classification) {
+          const heading = node("h4", "", "Outcomes by actual class");
+          const table = node("table", "comparison-table project-frontier-class-table");
+          const header = node("tr");
+          ["Actual class", "Samples", "First time correct", "Newly wrong", "Latest correct", "Latest wrong"].forEach((name) => header.append(node("th", "", name)));
+          table.append(header);
+          for (const item of result.classes) {
+            const row = node("tr");
+            const latestCorrect = item.newly_solved + item.latest_correct_mixed + item.always_correct;
+            const latestWrong = item.samples - latestCorrect;
+            [item.label, item.samples, item.newly_solved, item.newly_broken, latestCorrect, latestWrong]
+              .forEach((value) => row.append(node("td", "", String(value))));
+            table.append(row);
+          }
+          const scroll = node("div", "table-scroll"); scroll.append(table);
+          summary.append(heading, scroll);
+        }
+        cases.replaceChildren(node("p", "table-note", `${result.total} matching samples · showing ${result.offset + 1}–${result.offset + result.cases.length} of ${result.sample_count} saved samples.`));
+        if (result.total === 0) { cases.replaceChildren(node("p", "table-note", "No samples match these filters.")); return; }
+        const table = node("table", "comparison-table project-frontier-case-table");
+        const header = node("tr");
+        ["Image", "Sample", "Actual", `V${result.latest_version} prediction`, "Outcome",
+          classification ? "Earlier versions correct" : "Earlier best / worst error", "View"].forEach((label) => header.append(node("th", "", label)));
+        table.append(header);
+        for (const item of result.cases) {
+          const row = node("tr");
+          const imageCell = node("td");
+          if (item.has_image) {
+            const image = node("img", "project-history-image");
+            image.src = `/api/projects/${encodeURIComponent(project.id)}/image?${new URLSearchParams({ sample_id: item.sample_id })}`;
+            image.alt = `Sample ${item.sample_id}`; image.loading = "lazy"; imageCell.append(image);
+          } else imageCell.textContent = "—";
+          row.append(imageCell, node("td", "", String(item.sample_id)), node("td", "", String(item.actual)),
+            node("td", "", String(item.latest_prediction)), node("td", "", labels[item.category]),
+            node("td", "", classification ? `${item.prior_correct} / ${item.prior_count}`
+              : `${item.prior_best_error.toFixed(3)} / ${item.prior_worst_error.toFixed(3)}; latest ${item.latest_error.toFixed(3)}`));
+          const action = node("td");
+          const button = node("button", "secondary-action", "View history"); button.type = "button";
+          button.addEventListener("click", () => inspectSample(item.sample_id));
+          action.append(button); row.append(action); table.append(row);
+        }
+        const scroll = node("div", "table-scroll"); scroll.append(table); cases.append(scroll);
+        if (result.offset > 0 || result.has_more) {
+          const pages = node("div", "project-sample-pages");
+          const previous = node("button", "secondary-action", "Previous 50"); previous.type = "button"; previous.disabled = result.offset === 0;
+          previous.addEventListener("click", () => load(Math.max(0, result.offset - result.limit)));
+          const next = node("button", "secondary-action", "Next 50"); next.type = "button"; next.disabled = !result.has_more;
+          next.addEventListener("click", () => load(result.offset + result.limit));
+          pages.append(previous, next); cases.append(pages);
+        }
+      } catch (error) {
+        if (cases.dataset.requestId === requestId) cases.replaceChildren(node("p", "project-loss", error.message));
+      }
+    };
+    categorySelect.addEventListener("change", () => { updateDownload(); load(); });
+    classSelect?.addEventListener("change", () => { updateDownload(); load(); });
+    load();
+  }
+
   function renderComparison(report) {
     const project = report.project;
     const versions = project.versions;
@@ -727,6 +844,16 @@
       }
     });
     comparison.append(cohortPanel);
+    const frontierPanel = node("details", "project-baseline-panel project-frontier-panel");
+    frontierPanel.append(node("summary", "", "See where the latest version breaks new ground"));
+    const frontierBody = node("div"); frontierPanel.append(frontierBody);
+    frontierPanel.addEventListener("toggle", () => {
+      if (frontierPanel.open && !frontierBody.dataset.loaded) {
+        frontierBody.dataset.loaded = "true";
+        renderHistoryFrontier(frontierBody, project, inspectSample);
+      }
+    });
+    comparison.append(frontierPanel);
     const pairBox = node("div", "project-pair-results");
     pairBox.append(node("h4", "", `V${report.target_version} versus earlier versions`));
     const pairDetail = node("div", "project-pair-detail");

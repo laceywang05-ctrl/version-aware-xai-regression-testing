@@ -131,6 +131,15 @@ between correct and wrong; regression marks it unstable when absolute error
 first increases then decreases, or vice versa. Equal-error steps are ignored.
 The case list shows the full version path, and the CSV includes every matching
 case, not only the current page. The page reads saved predictions only.
+Expand **See where the latest version breaks new ground** for a complementary
+latest-versus-all-history view. Classification separates first-time correct
+cases from newly wrong cases, mixed earlier outcomes, always correct cases,
+and never correct cases. It also shows these totals by actual class. Regression
+compares each latest absolute error with that sample's earlier best and worst;
+ties count as within the earlier range. Filter the paginated cases, view one
+sample's full version history (and its saved image when available), or download
+all matching cases as CSV. The counts come from saved predictions and do not
+rerun any model or establish statistical significance.
 Use **Inspect Vn** beside any earlier version to see that specific pair's
 class accuracy changes and changed predictions (or absolute-error changes for
 regression). To inspect two historical versions, choose the earlier and later

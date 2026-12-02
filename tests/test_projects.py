@@ -159,6 +159,80 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(result["total"], 4)
         self.assertEqual([item["sample_id"] for item in result["cases"]], ["case-4", "case-5", "case-6", "case-7"])
 
+    def test_history_frontier_classification_compares_all_earlier_versions(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Frontier", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(tree)))
+        solved = self.store.history_frontier(project["id"], category="newly_solved", class_label="1", limit=2)
+        self.assertEqual(solved["counts"]["newly_solved"], 4)
+        self.assertEqual((solved["total"], len(solved["cases"]), solved["has_more"]), (4, 2, True))
+        self.assertEqual(solved["cases"][0]["sample_id"], "case-4")
+        self.assertEqual(solved["cases"][0]["prior_correct"], 0)
+        self.assertEqual(self.store.history_frontier(project["id"], category="newly_solved", offset=2, limit=2)["cases"][0]["sample_id"], "case-6")
+        self.store.add_version(project["id"], ("v3.joblib", model_bytes(dummy)))
+        latest = ProjectStore(self.root).history_frontier(project["id"])
+        self.assertEqual(latest["counts"]["latest_wrong_mixed"], 4)
+        self.assertEqual(latest["counts"]["always_correct"], 4)
+        self.assertEqual(latest["counts"]["newly_broken"], 0)
+        self.assertEqual(latest["classes"][1]["latest_wrong_mixed"], 4)
+        self.assertEqual(self.store.history_frontier(project["id"], category="latest_wrong_mixed", class_label="1")["total"], 4)
+        self.assertEqual(len(self.store.export_history_frontier_csv(project["id"], category="latest_wrong_mixed").decode("utf-8-sig").splitlines()), 5)
+        with self.assertRaisesRegex(ValueError, "Unknown historical frontier category"):
+            self.store.history_frontier(project["id"], category="missing")
+        with self.assertRaisesRegex(ValueError, "Unknown actual class"):
+            self.store.history_frontier(project["id"], class_label="missing")
+
+    def test_history_frontier_detects_new_classification_regression(self):
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        project = self.store.create_project(name="Broken", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(tree)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(tree)))
+        self.store.add_version(project["id"], ("v3.joblib", model_bytes(dummy)))
+        result = self.store.history_frontier(project["id"], category="newly_broken")
+        self.assertEqual(result["total"], 4)
+        self.assertEqual(result["cases"][0]["prior_correct"], 2)
+
+    def test_history_frontier_export_neutralizes_formula_ids_and_checks_alignment(self):
+        frame = self.frame.copy()
+        frame.loc[4, "sample_id"] = "=1+1"
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        project = self.store.create_project(name="CSV safety", task="classification",
+            dataset=("data.csv", frame.to_csv(index=False).encode()), manifest=self.manifest,
+            model=("v1.joblib", model_bytes(tree)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(dummy)))
+        exported = self.store.export_history_frontier_csv(project["id"], category="newly_broken").decode("utf-8-sig")
+        self.assertIn("'=1+1", exported)
+        saved = self.root / project["id"] / "v2_predictions.json"
+        data = json.loads(saved.read_text())
+        data["rows"][0]["sample_id"] = "wrong-id"
+        saved.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "not aligned"):
+            self.store.history_frontier(project["id"])
+
+    def test_history_frontier_regression_uses_each_samples_prior_error_range(self):
+        frame = pd.DataFrame({"sample_id": ["a", "b", "c"], "x": [1, 2, 3], "target": [0.0, 5.0, 10.0]})
+        manifest = json.dumps({"task": "regression", "label_column": "target", "id_column": "sample_id",
+                               "feature_columns": ["x"], "trusted_model_files": True}).encode()
+        def constant(value):
+            return DummyRegressor(strategy="constant", constant=value).fit(frame[["x"]], frame["target"])
+        project = self.store.create_project(name="Reg frontier", task="regression",
+            dataset=("data.csv", frame.to_csv(index=False).encode()), manifest=manifest,
+            model=("v1.joblib", model_bytes(constant(5))))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(constant(10))))
+        self.store.add_version(project["id"], ("v3.joblib", model_bytes(constant(0))))
+        result = self.store.history_frontier(project["id"])
+        self.assertEqual(result["counts"], {"new_best": 1, "new_worst": 1, "within_history": 1})
+        self.assertEqual(self.store.history_frontier(project["id"], category="new_best")["cases"][0]["sample_id"], "a")
+        self.assertEqual(self.store.history_frontier(project["id"], category="new_worst")["cases"][0]["sample_id"], "c")
+        self.assertEqual(self.store.history_frontier(project["id"], category="within_history")["cases"][0]["sample_id"], "b")
+        self.assertEqual(len(self.store.export_history_frontier_csv(project["id"]).decode("utf-8-sig").splitlines()), 4)
+        with self.assertRaisesRegex(ValueError, "Unknown actual class"):
+            self.store.history_frontier(project["id"], class_label="1")
+
     def test_review_rows_are_disjoint_and_aligned(self):
         records = [
             [{"sample_id": "=1+1", "actual": "A", "prediction": "A"}, {"sample_id": "b", "actual": "B", "prediction": "A"}],
@@ -214,6 +288,21 @@ class ProjectStoreTests(unittest.TestCase):
         handler.do_GET()
         handler.send_response.assert_called_once_with(200)
         self.assertIn(b'"stability"', handler.wfile.getvalue())
+        handler.path = f"/api/projects/{project['id']}/frontier?category=newly_solved&class=1&limit=2"
+        handler.wfile = BytesIO()
+        handler.send_response.reset_mock()
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(200)
+        frontier = json.loads(handler.wfile.getvalue())
+        self.assertEqual((frontier["total"], len(frontier["cases"])), (4, 2))
+        handler.path = f"/api/projects/{project['id']}/frontier.csv?category=newly_solved&class=1"
+        handler.wfile = BytesIO()
+        handler.send_response.reset_mock()
+        handler.send_header.reset_mock()
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(200)
+        self.assertEqual(len(handler.wfile.getvalue().decode("utf-8-sig").splitlines()), 5)
+        self.assertIn("text/csv; charset=utf-8", [call.args[1] for call in handler.send_header.call_args_list])
 
     def test_review_and_sample_history_routes(self):
         dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)

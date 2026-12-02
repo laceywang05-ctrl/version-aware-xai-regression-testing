@@ -827,6 +827,117 @@ class ProjectStore:
                                  row["direction_changes"], ";".join(str(value) for value in row["version_errors"])])
         return output.getvalue().encode("utf-8-sig")
 
+    def _history_frontier_data(self, project_id: str) -> tuple[dict, list[dict], dict, list[dict]]:
+        """Compare the newest saved predictions with the full earlier history."""
+        metadata = self.get_project(project_id)
+        versions = metadata["versions"]
+        if len(versions) < 2:
+            raise ValueError("Add a later version to inspect the historical frontier.")
+        directory = self._directory(project_id)
+        records = [json.loads((directory / f"v{version['number']}_predictions.json").read_text(encoding="utf-8"))["rows"]
+                   for version in versions]
+        classification = metadata["task"] == "classification"
+        labels = [item["label"] for item in versions[0]["class_metrics"]] if classification else []
+        classes = {label: {"label": label, "samples": 0, "newly_solved": 0, "newly_broken": 0,
+                           "latest_correct_mixed": 0, "latest_wrong_mixed": 0,
+                           "always_correct": 0, "never_correct": 0} for label in labels}
+        categories = (["newly_solved", "newly_broken", "latest_correct_mixed", "latest_wrong_mixed",
+                       "always_correct", "never_correct"] if classification else
+                      ["new_best", "new_worst", "within_history"])
+        counts = dict.fromkeys(categories, 0)
+        rows = []
+        for aligned in zip(*records, strict=True):
+            first = aligned[0]
+            if any(item["sample_id"] != first["sample_id"] or item["actual"] != first["actual"] for item in aligned):
+                raise ValueError("Saved version predictions are not aligned to the project dataset.")
+            actual = first["actual"]
+            latest = aligned[-1]
+            if classification:
+                prior_correct = sum(item["prediction"] == actual for item in aligned[:-1])
+                prior_count = len(aligned) - 1
+                latest_correct = latest["prediction"] == actual
+                if latest_correct:
+                    category = "newly_solved" if prior_correct == 0 else "always_correct" if prior_correct == prior_count else "latest_correct_mixed"
+                else:
+                    category = "never_correct" if prior_correct == 0 else "newly_broken" if prior_correct == prior_count else "latest_wrong_mixed"
+                classes[str(actual)]["samples"] += 1
+                classes[str(actual)][category] += 1
+                row = {"sample_id": first["sample_id"], "actual": actual,
+                       "latest_prediction": latest["prediction"], "category": category,
+                       "prior_correct": prior_correct, "prior_count": prior_count,
+                       "latest_correct": latest_correct}
+            else:
+                prior_errors = [abs(item["prediction"] - actual) for item in aligned[:-1]]
+                latest_error = abs(latest["prediction"] - actual)
+                prior_best = min(prior_errors)
+                prior_worst = max(prior_errors)
+                category = ("new_best" if latest_error < prior_best - 1e-12 else
+                            "new_worst" if latest_error > prior_worst + 1e-12 else "within_history")
+                row = {"sample_id": first["sample_id"], "actual": actual,
+                       "latest_prediction": latest["prediction"], "category": category,
+                       "prior_best_error": prior_best, "prior_worst_error": prior_worst,
+                       "latest_error": latest_error, "change_from_prior_best": latest_error - prior_best}
+            counts[category] += 1
+            rows.append(row)
+        return metadata, rows, counts, list(classes.values())
+
+    def history_frontier(self, project_id: str, *, category: str | None = None,
+                         class_label: str | None = None, offset: int = 0, limit: int = 50) -> dict:
+        """Page fixed-sample cases at the latest version's historical frontier."""
+        if offset < 0 or not 1 <= limit <= 100:
+            raise ValueError("Sample offset must be non-negative and page size must be 1 to 100.")
+        metadata, rows, counts, classes = self._history_frontier_data(project_id)
+        if category is not None and category not in counts:
+            raise ValueError("Unknown historical frontier category.")
+        if class_label is not None and (metadata["task"] != "classification" or class_label not in {item["label"] for item in classes}):
+            raise ValueError("Unknown actual class filter.")
+        filtered = [row for row in rows if (category is None or row["category"] == category)
+                    and (class_label is None or str(row["actual"]) == class_label)]
+        priority = {key: index for index, key in enumerate(counts)}
+        filtered.sort(key=lambda row: (priority[row["category"]], row["sample_id"]))
+        shown = [dict(row) for row in filtered[offset:offset + limit]]
+        directory = self._directory(project_id)
+        image_names = self._sample_image_names(project_id) if (directory / "images.zip").is_file() else {}
+        for row in shown:
+            row["has_image"] = row["sample_id"] in image_names
+        return {"project_id": project_id, "task": metadata["task"],
+                "latest_version": len(metadata["versions"]), "previous_versions": len(metadata["versions"]) - 1,
+                "sample_count": len(rows), "counts": counts, "classes": classes,
+                "category": category, "class_label": class_label,
+                "total": len(filtered), "offset": offset, "limit": limit,
+                "has_more": offset + len(shown) < len(filtered), "has_images": bool(image_names),
+                "cases": shown}
+
+    def export_history_frontier_csv(self, project_id: str, *, category: str | None = None,
+                                    class_label: str | None = None) -> bytes:
+        """Export every filtered case without page truncation or model execution."""
+        metadata, rows, counts, classes = self._history_frontier_data(project_id)
+        if category is not None and category not in counts:
+            raise ValueError("Unknown historical frontier category.")
+        if class_label is not None and (metadata["task"] != "classification" or class_label not in {item["label"] for item in classes}):
+            raise ValueError("Unknown actual class filter.")
+        output = StringIO()
+        writer = csv.writer(output)
+        classification = metadata["task"] == "classification"
+        if classification:
+            writer.writerow(["sample_id", "actual", "latest_version", "latest_prediction", "category",
+                             "prior_correct", "prior_versions", "latest_correct"])
+        else:
+            writer.writerow(["sample_id", "actual", "latest_version", "latest_prediction", "category",
+                             "prior_best_absolute_error", "prior_worst_absolute_error", "latest_absolute_error",
+                             "change_from_prior_best"])
+        for row in rows:
+            if (category is not None and row["category"] != category) or (class_label is not None and str(row["actual"]) != class_label):
+                continue
+            shared = [_safe_csv_cell(row["sample_id"]), _safe_csv_cell(row["actual"]), len(metadata["versions"]),
+                      _safe_csv_cell(row["latest_prediction"]), row["category"]]
+            if classification:
+                writer.writerow(shared + [row["prior_correct"], row["prior_count"], row["latest_correct"]])
+            else:
+                writer.writerow(shared + [row["prior_best_error"], row["prior_worst_error"],
+                                          row["latest_error"], row["change_from_prior_best"]])
+        return output.getvalue().encode("utf-8-sig")
+
     def compare_pair(
         self, project_id: str, against: int, target: int | None = None,
         *, status: str | None = None, class_label: str | None = None,
