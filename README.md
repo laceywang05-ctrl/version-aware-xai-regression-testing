@@ -267,6 +267,16 @@ to individual saved prediction histories and support filtered, paged review.
 The same view charts how these outcomes changed after each version was saved,
 and exports every case matching the selected filters as a CSV. These are
 descriptive counts on the project's fixed labelled data, not significance tests.
+Expand **Compare every saved model pair in one matrix** to compare each earlier
+version with every later one in a window of up to 20 saved versions. Switch
+between prediction difference and performance change, then select a cell to
+inspect the exact changed samples in the existing pair review. The panel also
+lists the eight pairs with the largest prediction changes and, for
+classification, shows accuracy for every actual class across saved versions.
+Download the pair matrix and class accuracy table as CSV. Larger projects can
+switch between version windows; all values use the same saved labelled samples
+and rerun no uploaded model. The differences are descriptive, not significance
+tests.
 Expand **See where the latest version breaks new ground** to compare its saved
 predictions with every earlier version at once. Classification cases are split
 into first-time correct, newly wrong after all earlier versions were correct,

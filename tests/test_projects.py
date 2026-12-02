@@ -233,6 +233,64 @@ class ProjectStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unknown actual class"):
             self.store.history_frontier(project["id"], class_label="1")
 
+    def test_version_matrix_compares_every_pair_and_windows_large_timelines(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Matrix", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(tree)))
+        self.store.add_version(project["id"], ("v3.joblib", model_bytes(dummy)))
+        self.store.add_version(project["id"], ("v4.joblib", model_bytes(tree)))
+        result = ProjectStore(self.root).version_matrix(project["id"])
+        self.assertEqual((result["sample_count"], result["total_versions"], len(result["pairs"])), (8, 4, 6))
+        pairs = {(pair["earlier"], pair["later"]): pair for pair in result["pairs"]}
+        self.assertEqual((pairs[(1, 2)]["agreement_count"], pairs[(1, 2)]["improved"], pairs[(1, 2)]["regressed"]), (4, 4, 0))
+        self.assertEqual((pairs[(2, 3)]["agreement_rate"], pairs[(2, 3)]["improved"], pairs[(2, 3)]["regressed"]), (0.5, 0, 4))
+        self.assertEqual((pairs[(1, 3)]["agreement_rate"], pairs[(1, 3)]["accuracy_change"]), (1.0, 0.0))
+        self.assertEqual(result["versions"][1]["class_metrics"][1]["accuracy"], 1.0)
+        window = self.store.version_matrix(project["id"], start=2, limit=2)
+        self.assertEqual([(item["earlier"], item["later"]) for item in window["pairs"]], [(2, 3)])
+        self.assertEqual([item["number"] for item in window["versions"]], [2, 3])
+        self.assertEqual(len(self.store.export_version_matrix_csv(project["id"]).decode("utf-8-sig").splitlines()), 7)
+        self.assertEqual(len(self.store.export_version_class_matrix_csv(project["id"]).decode("utf-8-sig").splitlines()), 9)
+        with self.assertRaisesRegex(ValueError, "between 2 and 20"):
+            self.store.version_matrix(project["id"], limit=21)
+        with self.assertRaisesRegex(ValueError, "leave at least two"):
+            self.store.version_matrix(project["id"], start=4)
+
+    def test_version_matrix_regression_describes_prediction_and_error_changes(self):
+        frame = pd.DataFrame({"sample_id": ["a", "b", "c"], "x": [1, 2, 3], "target": [0.0, 5.0, 10.0]})
+        manifest = json.dumps({"task": "regression", "label_column": "target", "id_column": "sample_id",
+                               "feature_columns": ["x"], "trusted_model_files": True}).encode()
+        def constant(value):
+            return DummyRegressor(strategy="constant", constant=value).fit(frame[["x"]], frame["target"])
+        project = self.store.create_project(name="Reg matrix", task="regression",
+            dataset=("data.csv", frame.to_csv(index=False).encode()), manifest=manifest,
+            model=("v1.joblib", model_bytes(constant(5))))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(constant(10))))
+        self.store.add_version(project["id"], ("v3.joblib", model_bytes(constant(0))))
+        result = self.store.version_matrix(project["id"])
+        pairs = {(pair["earlier"], pair["later"]): pair for pair in result["pairs"]}
+        self.assertEqual((pairs[(1, 2)]["mean_prediction_gap"], pairs[(1, 2)]["max_prediction_gap"]), (5.0, 5.0))
+        self.assertEqual((pairs[(1, 2)]["improved"], pairs[(1, 2)]["regressed"], pairs[(1, 2)]["unchanged"]), (1, 2, 0))
+        self.assertAlmostEqual(pairs[(1, 2)]["mae_change"], 5 / 3)
+        self.assertEqual((pairs[(2, 3)]["mean_prediction_gap"], pairs[(2, 3)]["improved"]), (10.0, 1))
+        self.assertEqual(len(self.store.export_version_matrix_csv(project["id"]).decode("utf-8-sig").splitlines()), 4)
+        with self.assertRaisesRegex(ValueError, "only available for classification"):
+            self.store.export_version_class_matrix_csv(project["id"])
+
+    def test_version_matrix_rejects_misaligned_saved_predictions(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        project = self.store.create_project(name="Alignment", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(dummy)))
+        saved = self.root / project["id"] / "v2_predictions.json"
+        data = json.loads(saved.read_text())
+        data["rows"].pop()
+        saved.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "not aligned"):
+            self.store.version_matrix(project["id"])
+
     def test_review_rows_are_disjoint_and_aligned(self):
         records = [
             [{"sample_id": "=1+1", "actual": "A", "prediction": "A"}, {"sample_id": "b", "actual": "B", "prediction": "A"}],
@@ -303,6 +361,25 @@ class ProjectStoreTests(unittest.TestCase):
         handler.send_response.assert_called_once_with(200)
         self.assertEqual(len(handler.wfile.getvalue().decode("utf-8-sig").splitlines()), 5)
         self.assertIn("text/csv; charset=utf-8", [call.args[1] for call in handler.send_header.call_args_list])
+        handler.path = f"/api/projects/{project['id']}/matrix?start=1"
+        handler.wfile = BytesIO()
+        handler.send_response.reset_mock()
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(200)
+        self.assertEqual(len(json.loads(handler.wfile.getvalue())["pairs"]), 1)
+        handler.path = f"/api/projects/{project['id']}/matrix.csv?start=1"
+        handler.wfile = BytesIO()
+        handler.send_response.reset_mock()
+        handler.send_header.reset_mock()
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(200)
+        self.assertEqual(len(handler.wfile.getvalue().decode("utf-8-sig").splitlines()), 2)
+        handler.path = f"/api/projects/{project['id']}/class-matrix.csv?start=1"
+        handler.wfile = BytesIO()
+        handler.send_response.reset_mock()
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(200)
+        self.assertEqual(len(handler.wfile.getvalue().decode("utf-8-sig").splitlines()), 5)
 
     def test_review_and_sample_history_routes(self):
         dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)

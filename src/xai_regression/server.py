@@ -402,6 +402,13 @@ def _handler_class(
                             offset=int(parameters.get("offset", [0])[0]),
                             limit=int(parameters.get("limit", [50])[0]),
                         )
+                    elif len(segments) == 4 and segments[3] == "matrix":
+                        parameters = parse_qs(parsed.query)
+                        requested = parameters.get("start", [None])[0]
+                        result = project_store.version_matrix(
+                            segments[2], start=int(requested) if requested else None,
+                            limit=int(parameters.get("limit", [20])[0]),
+                        )
                     elif len(segments) == 4 and segments[3] == "sample":
                         sample_id = parse_qs(parsed.query).get("sample_id", [None])[0]
                         if sample_id is None:
@@ -467,6 +474,23 @@ def _handler_class(
                         self.send_response(200)
                         self.send_header("Content-Type", "text/csv; charset=utf-8")
                         self.send_header("Content-Disposition", f'attachment; filename="project-{segments[2][:8]}-frontier.csv"')
+                        self.send_header("Content-Length", str(len(payload)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(payload)
+                        return
+                    elif len(segments) == 4 and segments[3] in {"matrix.csv", "class-matrix.csv"}:
+                        parameters = parse_qs(parsed.query)
+                        requested = parameters.get("start", [None])[0]
+                        options = {"start": int(requested) if requested else None,
+                                   "limit": int(parameters.get("limit", [20])[0])}
+                        class_matrix = segments[3] == "class-matrix.csv"
+                        payload = (project_store.export_version_class_matrix_csv(segments[2], **options)
+                                   if class_matrix else project_store.export_version_matrix_csv(segments[2], **options))
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/csv; charset=utf-8")
+                        suffix = "class-matrix" if class_matrix else "matrix"
+                        self.send_header("Content-Disposition", f'attachment; filename="project-{segments[2][:8]}-{suffix}.csv"')
                         self.send_header("Content-Length", str(len(payload)))
                         self.send_header("Cache-Control", "no-store")
                         self.end_headers()

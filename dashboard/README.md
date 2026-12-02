@@ -140,6 +140,15 @@ ties count as within the earlier range. Filter the paginated cases, view one
 sample's full version history (and its saved image when available), or download
 all matching cases as CSV. The counts come from saved predictions and do not
 rerun any model or establish statistical significance.
+Expand **Compare every saved model pair in one matrix** to see all earlier to
+later version pairs at once. The matrix shows prediction disagreement or
+accuracy change for classification, and mean prediction gap or MAE change for
+regression. Click any cell to inspect that pair's exact samples. The panel
+highlights the eight pairs with the largest prediction changes, shows a
+class-by-version accuracy heatmap for classification, and exports the pair
+table and class accuracy table as CSV. Use the version-window selector when a
+project has more than 20 saved versions. This view reads saved predictions on
+the project's fixed labelled dataset and makes no significance claim.
 Use **Inspect Vn** beside any earlier version to see that specific pair's
 class accuracy changes and changed predictions (or absolute-error changes for
 regression). To inspect two historical versions, choose the earlier and later
