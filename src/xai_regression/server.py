@@ -362,6 +362,8 @@ def _handler_class(
                     elif len(segments) == 4 and segments[3] == "compare":
                         requested = parse_qs(parsed.query).get("version", [None])[0]
                         result = project_store.compare(segments[2], int(requested) if requested else None)
+                    elif len(segments) == 4 and segments[3] == "explanations":
+                        result = project_store.explanation_timeline(segments[2])
                     elif len(segments) == 4 and segments[3] == "pair":
                         parameters = parse_qs(parsed.query)
                         earlier = parameters.get("against", [None])[0]

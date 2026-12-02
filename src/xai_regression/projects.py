@@ -26,6 +26,8 @@ from xai_regression.upload_comparison import (
     load_uploaded_model,
     parse_manifest,
     validate_model_features,
+    _tabular_shap_summary,
+    _tabular_lime_summary,
 )
 
 MAX_PROJECT_ARCHIVE_BYTES = 200 * 1024 * 1024
@@ -137,6 +139,41 @@ class ProjectStore:
 
     def get_project(self, project_id: str) -> dict:
         return self._read(self._directory(project_id))
+
+    def explanation_timeline(self, project_id: str) -> dict:
+        """Cache bounded tabular explanation rankings for saved versions on demand."""
+        with self._lock:
+            directory = self._directory(project_id)
+            metadata = self._read(directory)
+            if metadata["task"] != "classification":
+                return {"project": metadata, "available": False,
+                        "reason": "This timeline currently supports tabular classification explanations only."}
+            dataset = (metadata["dataset"]["filename"], (directory / "dataset.csv").read_bytes())
+            contract, features, _, _ = _features_and_labels(
+                metadata["task"], dataset, (directory / "manifest.json").read_bytes()
+            )
+            if getattr(contract, "image_column", None) or getattr(contract, "image_shape", None):
+                return {"project": metadata, "available": False,
+                        "reason": "Image explanations are available in the upload comparison, not this tabular timeline."}
+            changed = False
+            for version in metadata["versions"]:
+                if "explanations" in version:
+                    continue
+                number = version["number"]
+                filename = version["filename"]
+                model = load_uploaded_model((directory / f"v{number}.joblib").read_bytes(), filename)
+                validate_model_features(model, features)
+                summaries = {
+                    "tree_shap": _tabular_shap_summary(model, features.iloc[:50]),
+                    "lime": _tabular_lime_summary(model, features, max_rows=8),
+                }
+                version["explanations"] = summaries
+                changed = True
+            if changed:
+                self._write(directory / "project.json", metadata)
+            return {"project": metadata, "available": True,
+                    "methods": ["tree_shap", "lime"],
+                    "note": "Rankings use the same saved dataset and feature order. Tree SHAP uses up to 50 rows; LIME uses up to 8 rows with deterministic sampling. Compare rankings within one method, not raw values across methods."}
 
     def export_project(self, project_id: str) -> bytes:
         """Pack one complete project for transfer to another local installation."""

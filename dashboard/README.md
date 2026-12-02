@@ -66,6 +66,14 @@ and orange bars count correct-to-wrong samples on a shared scale. For
 regression, a green or orange bar shows the magnitude of the MAE change on a
 shared scale. Higher accuracy and lower MAE are better; chart axes show the
 plotted range.
+For tabular classification projects, expand **How did feature explanations
+change across versions?** and click **Calculate and save explanation rankings**.
+Choose Tree SHAP or LIME to compare feature ranks across saved versions. The
+calculation is bounded to at most 50 rows for Tree SHAP and 8 deterministic
+rows for LIME; it runs only when requested and then stays in the project backup.
+Raw importance values from different methods should not be compared directly.
+If a model does not support a method, the view shows why. Image-shaped inputs
+and regression projects are not yet supported in this explanation timeline.
 Expand **Step-by-step changes between versions** to compare each newly uploaded
 version with its immediate predecessor (V1→V2, V2→V3, and so on). Green and
 orange bars count cases that improved or worsened on the fixed saved dataset.
