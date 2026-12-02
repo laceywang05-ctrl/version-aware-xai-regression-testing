@@ -57,8 +57,13 @@ and orange bars count correct-to-wrong samples on a shared scale. For
 regression, a green or orange bar shows the magnitude of the MAE change on a
 shared scale. Higher accuracy and lower MAE are better; chart axes show the
 plotted range.
+Expand **Step-by-step changes between versions** to compare each newly uploaded
+version with its immediate predecessor (V1→V2, V2→V3, and so on). Green and
+orange bars count cases that improved or worsened on the fixed saved dataset.
+The metric beside each pair shows the accuracy or MAE change for that step.
+Click **Inspect** on a row to see its individual sample changes.
 **Download timeline summary** saves a readable text file with version names,
-notes, metrics, the latest-versus-earlier changes, and class changes when
+notes, metrics, the latest-versus-earlier and step-by-step changes, and class changes when
 available. It contains aggregate results only; model files and individual
 sample rows are not included.
 The summary at the top compares the project's saved baseline with the latest
