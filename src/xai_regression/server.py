@@ -399,6 +399,16 @@ def _handler_class(
                         self.end_headers()
                         self.wfile.write(payload)
                         return
+                    elif len(segments) == 4 and segments[3] == "review.csv":
+                        payload = project_store.export_review_csv(segments[2])
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/csv; charset=utf-8")
+                        self.send_header("Content-Disposition", f'attachment; filename="project-{segments[2][:8]}-review.csv"')
+                        self.send_header("Content-Length", str(len(payload)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(payload)
+                        return
                     else:
                         self._send_json(404, {"error": "Unknown API route."})
                         return

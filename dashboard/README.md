@@ -92,6 +92,14 @@ The summary at the top compares the project's saved baseline with the latest
 version on the same samples. The pair picker starts with those two versions;
 use **Inspect saved baseline and latest** for their sample details, or choose
 another historical pair. Saving a different baseline updates this default.
+For classification projects, expand **Review cases across saved versions** to
+triage new errors against the saved baseline, errors that returned after an
+intermediate correct version, samples wrong in every version, and fixed errors.
+The panel also shows the classes with the most new or remaining errors and up
+to eight example rows per reason. **Download all review cases (CSV)** exports every flagged
+row from saved predictions, including the baseline/latest predictions and
+which earlier versions were correct. No model files are included. These are
+descriptive counts on the fixed labelled dataset, not a significance test.
 Use **Inspect Vn** beside any earlier version to see that specific pair's
 class accuracy changes and changed predictions (or absolute-error changes for
 regression). To inspect two historical versions, choose the earlier and later

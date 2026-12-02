@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import csv
 import re
 import threading
-from io import BytesIO
+from io import BytesIO, StringIO
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -32,6 +33,56 @@ from xai_regression.upload_comparison import (
 )
 
 MAX_PROJECT_ARCHIVE_BYTES = 200 * 1024 * 1024
+
+
+def _review_rows(records: list[list[dict]], baseline: int, target: int) -> tuple[dict, list[dict]]:
+    """Triage saved classification predictions against the chosen reference."""
+    if not 1 <= baseline < target <= len(records):
+        raise ValueError("Choose a saved baseline earlier than the latest version.")
+    rows = []
+    counts = {"persistent_wrong": 0, "regressed": 0, "relapsed": 0, "improved": 0}
+    classes: dict[str, dict] = {}
+    for aligned in zip(*(record for record in records[:target]), strict=True):
+        first = aligned[0]
+        if any(item["sample_id"] != first["sample_id"] or item["actual"] != first["actual"] for item in aligned):
+            raise ValueError("Saved version predictions are not aligned to the project dataset.")
+        actual = first["actual"]
+        correct = [item["prediction"] == actual for item in aligned]
+        before, after = correct[baseline - 1], correct[target - 1]
+        label = str(actual)
+        class_item = classes.setdefault(label, {"label": label, "total": 0, "regressed": 0, "improved": 0, "latest_wrong": 0})
+        class_item["total"] += 1
+        class_item["latest_wrong"] += not after
+        if before and not after:
+            category = "regressed"
+        elif not before and after:
+            category = "improved"
+        elif not after and any(correct):
+            category = "relapsed"
+        elif not after:
+            category = "persistent_wrong"
+        else:
+            continue
+        counts[category] += 1
+        if category == "regressed":
+            class_item["regressed"] += 1
+        if category == "improved":
+            class_item["improved"] += 1
+        rows.append({
+            "category": category, "sample_id": first["sample_id"], "actual": actual,
+            "baseline_prediction": aligned[baseline - 1]["prediction"],
+            "latest_prediction": aligned[target - 1]["prediction"],
+            "earlier_correct_versions": [index + 1 for index, value in enumerate(correct[:target - 1]) if value],
+        })
+    order = {"regressed": 0, "relapsed": 1, "persistent_wrong": 2, "improved": 3}
+    rows.sort(key=lambda item: order[item["category"]])
+    examples = []
+    for category in order:
+        examples.extend([row for row in rows if row["category"] == category][:8])
+    summary = {"baseline_version": baseline, "target_version": target, "counts": counts,
+               "classes": sorted(classes.values(), key=lambda item: (-item["regressed"], -item["latest_wrong"], item["label"])),
+               "total": len(rows), "examples": examples}
+    return summary, rows
 
 
 def _now() -> str:
@@ -497,10 +548,13 @@ class ProjectStore:
                 regressed = sum(old["prediction"] == old["actual"] and new["prediction"] != new["actual"] for old, new in zip(earlier, reference))
                 comparisons.append({"against_version": version["number"], "improved": improved, "regressed": regressed, "accuracy_change": versions[target - 1]["metrics"]["accuracy"] - version["metrics"]["accuracy"]})
             persistent_weak_classes = [label for label, points in class_trends.items() if all(point["accuracy"] < 0.8 for point in points)]
+            baseline_number = int(metadata.get("baseline_version", 1))
+            review_queue = _review_rows(records, baseline_number, target)[0] if baseline_number < target else None
         else:
             sample_changes.sort(key=lambda item: abs(item["change_from_first"]), reverse=True)
             comparisons = [{"against_version": version["number"], "mae_change": versions[target - 1]["metrics"]["mae"] - version["metrics"]["mae"]} for version in versions if version["number"] != target]
             persistent_weak_classes = []
+            review_queue = None
         adjacent_changes = []
         for index in range(1, len(versions)):
             old_rows, new_rows = records[index - 1], records[index]
@@ -519,7 +573,28 @@ class ProjectStore:
                     "regressed": sum(delta > 0 for delta in error_changes),
                 })
             adjacent_changes.append(change)
-        return {"project": metadata, "target_version": target, "comparisons": comparisons, "adjacent_changes": adjacent_changes, "class_trends": class_trends, "persistent_weak_classes": persistent_weak_classes, "persistent_failure_total": persistent_failure_total, "persistent_failures": persistent_failures, "sample_change_total": len(sample_changes), "sample_changes": sample_changes[:100]}
+        return {"project": metadata, "target_version": target, "comparisons": comparisons, "adjacent_changes": adjacent_changes, "class_trends": class_trends, "persistent_weak_classes": persistent_weak_classes, "persistent_failure_total": persistent_failure_total, "persistent_failures": persistent_failures, "review_queue": review_queue, "sample_change_total": len(sample_changes), "sample_changes": sample_changes[:100]}
+
+    def export_review_csv(self, project_id: str) -> bytes:
+        """Export every flagged sample from saved predictions, without loading model files."""
+        metadata = self.get_project(project_id)
+        if metadata["task"] != "classification" or len(metadata["versions"]) < 2:
+            raise ValueError("A classification project needs at least two versions for review export.")
+        directory = self._directory(project_id)
+        records = [json.loads((directory / f"v{version['number']}_predictions.json").read_text(encoding="utf-8"))["rows"] for version in metadata["versions"]]
+        baseline, target = int(metadata.get("baseline_version", 1)), len(records)
+        _, rows = _review_rows(records, baseline, target)
+        output = StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["category", "sample_id", "actual", "baseline_version", "baseline_prediction", "latest_version", "latest_prediction", "earlier_correct_versions"])
+        def safe(value):
+            text = str(value)
+            return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
+        for row in rows:
+            writer.writerow([safe(row["category"]), safe(row["sample_id"]), safe(row["actual"]), baseline,
+                             safe(row["baseline_prediction"]), target, safe(row["latest_prediction"]),
+                             ";".join(map(str, row["earlier_correct_versions"]))])
+        return output.getvalue().encode("utf-8-sig")
 
     def compare_pair(
         self, project_id: str, against: int, target: int | None = None,

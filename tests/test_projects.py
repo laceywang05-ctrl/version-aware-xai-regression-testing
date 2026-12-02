@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import MagicMock
 from zipfile import ZipFile
 
 import joblib
@@ -11,7 +12,8 @@ import pandas as pd
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.tree import DecisionTreeClassifier
 
-from xai_regression.projects import ProjectStore, _compare_explanation_rankings
+from xai_regression.projects import ProjectStore, _compare_explanation_rankings, _review_rows
+from xai_regression.server import _handler_class
 
 
 def model_bytes(model):
@@ -50,6 +52,66 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(len(result["sample_changes"]), 4)
         self.assertEqual(result["sample_changes"][0]["sample_id"], "case-4")
         self.assertEqual(result["persistent_failure_total"], 0)
+        self.assertEqual(result["review_queue"]["counts"]["improved"], 4)
+        self.assertEqual(result["review_queue"]["counts"]["regressed"], 0)
+
+    def test_review_queue_tracks_returned_errors_and_saved_baseline(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Review", task="classification", dataset=self.dataset, manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(tree)))
+        self.store.add_version(project["id"], ("v3.joblib", model_bytes(dummy)))
+        report = self.store.compare(project["id"])["review_queue"]
+        self.assertEqual(report["counts"], {"persistent_wrong": 0, "regressed": 0, "relapsed": 4, "improved": 0})
+        self.assertEqual(report["examples"][0]["earlier_correct_versions"], [2])
+        self.store.set_baseline(project["id"], 2)
+        revised = ProjectStore(self.root).compare(project["id"])["review_queue"]
+        self.assertEqual(revised["baseline_version"], 2)
+        self.assertEqual(revised["counts"]["regressed"], 4)
+        self.assertEqual(revised["counts"]["relapsed"], 0)
+        self.assertEqual(revised["classes"][0]["label"], "1")
+        csv_text = self.store.export_review_csv(project["id"]).decode("utf-8-sig")
+        self.assertEqual(len(csv_text.splitlines()), 5)
+        self.assertIn("regressed,case-4,1,2,1,3,0,2", csv_text)
+
+    def test_review_rows_are_disjoint_and_aligned(self):
+        records = [
+            [{"sample_id": "=1+1", "actual": "A", "prediction": "A"}, {"sample_id": "b", "actual": "B", "prediction": "A"}],
+            [{"sample_id": "=1+1", "actual": "A", "prediction": "B"}, {"sample_id": "b", "actual": "B", "prediction": "A"}],
+        ]
+        summary, rows = _review_rows(records, 1, 2)
+        self.assertEqual(summary["counts"], {"persistent_wrong": 1, "regressed": 1, "relapsed": 0, "improved": 0})
+        self.assertEqual([row["category"] for row in rows], ["regressed", "persistent_wrong"])
+        with self.assertRaisesRegex(ValueError, "aligned"):
+            _review_rows([records[0], [{**records[1][0], "sample_id": "other"}, records[1][1]]], 1, 2)
+
+    def test_review_csv_neutralizes_spreadsheet_formulas(self):
+        frame = self.frame.copy()
+        frame.loc[4, "sample_id"] = "=1+1"
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="CSV", task="classification", dataset=("samples.csv", frame.to_csv(index=False).encode()), manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(tree)))
+        exported = self.store.export_review_csv(project["id"]).decode("utf-8-sig")
+        self.assertIn("improved,'=1+1,1,1,0,2,1,", exported)
+        self.assertNotIn("improved,=1+1", exported)
+
+    def test_review_csv_route_returns_downloadable_content(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Download", task="classification", dataset=self.dataset, manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(tree)))
+        handler_type = _handler_class(self.root / "unused.json", [], None, None, self.store)
+        handler = handler_type.__new__(handler_type)
+        handler.path = f"/api/projects/{project['id']}/review.csv"
+        handler.wfile = BytesIO()
+        handler.send_response = MagicMock()
+        handler.send_header = MagicMock()
+        handler.end_headers = MagicMock()
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(200)
+        self.assertIn(b"improved,case-4", handler.wfile.getvalue())
+        self.assertIn("text/csv; charset=utf-8", [call.args[1] for call in handler.send_header.call_args_list])
 
     def test_backup_restores_complete_timeline_without_replacing_original(self):
         baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
