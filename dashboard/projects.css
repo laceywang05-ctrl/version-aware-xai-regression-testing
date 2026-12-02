@@ -121,6 +121,15 @@
 .project-matrix-classes { width:max-content; min-width:100%; }
 .project-matrix-classes th:first-child { position:sticky; left:0; z-index:1; background:#f8fbfc; }
 .project-matrix-classes td { text-align:center; min-width:5rem; font-variant-numeric:tabular-nums; }
+.project-consensus-panel .project-review-download { display:inline-block; margin:.6rem 0 1rem; }
+.project-consensus-summary h4 { margin:1.5rem 0 .5rem; }
+.project-consensus-tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(10rem,1fr)); gap:.7rem; margin:.4rem 0 1rem; }
+.project-consensus-class-table, .project-consensus-case-table { width:max-content; min-width:100%; }
+.project-consensus-case-table { min-width:65rem; }
+.project-consensus-case-table .project-history-image { width:52px; height:52px; margin:0; }
+.project-consensus-case-table button { white-space:nowrap; }
+.project-consensus-support-track { display:block; width:7rem; height:.4rem; margin-top:.3rem; overflow:hidden; border-radius:1rem; background:#e2ebec; }
+.project-consensus-support-fill { display:block; height:100%; border-radius:inherit; background:#27816d; }
 @media(max-width:700px) { .project-frontier-tiles { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media(max-width:480px) { .project-frontier-tiles { grid-template-columns:1fr; } }
 .project-cohort-error { background:#eaf1f4; color:#385766; }

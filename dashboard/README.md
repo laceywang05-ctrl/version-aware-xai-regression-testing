@@ -140,6 +140,18 @@ ties count as within the earlier range. Filter the paginated cases, view one
 sample's full version history (and its saved image when available), or download
 all matching cases as CSV. The counts come from saved predictions and do not
 rerun any model or establish statistical significance.
+Expand **Find samples where saved versions disagree** to inspect every saved
+version's prediction on the same sample. For classification, the panel shows
+how many versions chose the most common answer, whether that answer is correct,
+ties, the actual-class breakdown, and whether the newest version disagrees with
+that answer. Filter by outcome, actual class, or newest-version disagreement.
+For regression, it shows prediction range, standard deviation, and whether the
+newest prediction lies above, below, or inside the earlier range. The sample
+list is paginated and ranked by disagreement; **View history** opens all saved
+predictions for that sample. **Download matching samples (CSV)** exports every
+matching row and its per-version predictions, including rows beyond the current
+page. These are descriptive summaries from saved predictions, not a majority
+vote for a production decision or a statistical significance test.
 Expand **Compare every saved model pair in one matrix** to see all earlier to
 later version pairs at once. The matrix shows prediction disagreement or
 accuracy change for classification, and mean prediction gap or MAE change for
