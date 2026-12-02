@@ -125,6 +125,12 @@ classification version table on that class, while the headline counts remain
 project-wide. **Download matching cases (CSV)** exports all
 rows selected by the current status and class filters, including rows beyond
 the visible page. No model is rerun for this export.
+Use **Across-version stability** to isolate samples whose outcomes changed
+direction. Classification marks a sample unstable after two or more switches
+between correct and wrong; regression marks it unstable when absolute error
+first increases then decreases, or vice versa. Equal-error steps are ignored.
+The case list shows the full version path, and the CSV includes every matching
+case, not only the current page. The page reads saved predictions only.
 Use **Inspect Vn** beside any earlier version to see that specific pair's
 class accuracy changes and changed predictions (or absolute-error changes for
 regression). To inspect two historical versions, choose the earlier and later
