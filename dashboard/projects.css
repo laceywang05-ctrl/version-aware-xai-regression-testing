@@ -89,6 +89,12 @@
 .project-cohort-lost { background:#9368ae; }
 .project-cohort-panel .project-review-download { display:inline-block; margin:.6rem 0; }
 .project-cohort-summary .project-review-tiles { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.project-cohort-summary > .project-review-tiles:first-child { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.project-cohort-path { display:flex; align-items:center; gap:.25rem; min-width:max-content; }
+.project-cohort-path span { display:inline-block; padding:.2rem .35rem; border-radius:.35rem; font-size:.76rem; font-weight:700; white-space:nowrap; }
+.project-cohort-right { background:#dff2e9; color:#176b53; }
+.project-cohort-wrong { background:#ffeadf; color:#9d421d; }
+.project-cohort-error { background:#eaf1f4; color:#385766; }
 @media(max-width:700px) { .project-cohort-summary .project-review-tiles { grid-template-columns:1fr; } }
 @media(max-width:800px) { .project-review-tiles { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media(max-width:480px) { .project-review-tiles { grid-template-columns:1fr; } }

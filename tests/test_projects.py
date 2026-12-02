@@ -122,6 +122,11 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(result["counts"], {"never_correct": 0, "lost_prior_success": 4, "latest_correct": 4})
         self.assertEqual((result["total"], len(result["cases"]), result["has_more"]), (4, 2, True))
         self.assertEqual(result["cases"][0]["correct_versions"], [2])
+        self.assertEqual(result["cases"][0]["version_outcomes"], [False, True, False])
+        self.assertEqual(result["cases"][0]["direction_changes"], 2)
+        self.assertEqual(result["stability"]["selected_unstable"], 4)
+        self.assertEqual(self.store.cohort_insights(project["id"], class_label="1", pattern="unstable")["total"], 4)
+        self.assertEqual(self.store.cohort_insights(project["id"], class_label="1", pattern="stable")["total"], 0)
         self.assertEqual(result["trajectory_sample_count"], 4)
         self.assertEqual([(point["never_correct"], point["lost_prior_success"], point["correct"])
                           for point in result["trajectory"]], [(4, 0, 0), (0, 0, 4), (0, 4, 0)])
@@ -134,6 +139,12 @@ class ProjectStoreTests(unittest.TestCase):
         exported = self.store.export_cohort_csv(project["id"], class_label="1", status="lost_prior_success").decode("utf-8-sig")
         self.assertEqual(len(exported.splitlines()), 5)
         self.assertIn("case-4,1,3,0,lost_prior_success,2", exported)
+        filtered_export = self.store.export_cohort_csv(project["id"], class_label="1", pattern="unstable").decode("utf-8-sig")
+        self.assertEqual(len(filtered_export.splitlines()), 5)
+        self.assertIn("correctness_switches,version_outcomes", filtered_export)
+        self.assertIn("wrong;correct;wrong", filtered_export)
+        with self.assertRaisesRegex(ValueError, "stability pattern"):
+            self.store.cohort_insights(project["id"], pattern="unknown")
         with self.assertRaisesRegex(ValueError, "Unknown cohort"):
             self.store.cohort_insights(project["id"], status="missing")
         with self.assertRaisesRegex(ValueError, "Unknown actual class"):
@@ -197,6 +208,12 @@ class ProjectStoreTests(unittest.TestCase):
         handler.send_response.assert_called_once_with(200)
         self.assertIn(b"latest_correct", handler.wfile.getvalue())
         self.assertIn("text/csv; charset=utf-8", [call.args[1] for call in handler.send_header.call_args_list])
+        handler.path = f"/api/projects/{project['id']}/cohorts?pattern=stable"
+        handler.wfile = BytesIO()
+        handler.send_response.reset_mock()
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(200)
+        self.assertIn(b'"stability"', handler.wfile.getvalue())
 
     def test_review_and_sample_history_routes(self):
         dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
@@ -569,6 +586,12 @@ class ProjectStoreTests(unittest.TestCase):
         tied = self.store.cohort_insights(project["id"], status="latest_sample_best")
         self.assertEqual(tied["total"], 2)
         self.assertTrue(all(item["best_version"] == 3 for item in tied["cases"]))
+        unstable = self.store.cohort_insights(project["id"], pattern="unstable")
+        self.assertEqual(unstable["total"], 3)
+        self.assertEqual(unstable["stability"], {"unstable": 3, "stable": 0, "selected_unstable": 3, "selected_stable": 0})
+        self.assertTrue(all(item["direction_changes"] == 1 for item in unstable["cases"]))
+        self.assertEqual(self.store.cohort_insights(project["id"], pattern="stable")["total"], 0)
+        self.assertEqual(len(self.store.export_cohort_csv(project["id"], pattern="unstable").decode("utf-8-sig").splitlines()), 4)
 
 
 if __name__ == "__main__":

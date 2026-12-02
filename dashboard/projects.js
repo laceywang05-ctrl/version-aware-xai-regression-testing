@@ -383,6 +383,12 @@
     ).forEach(([value, label]) => { const option = node("option", "", label); option.value = value; statusSelect.append(option); });
     statusLabel.append(statusSelect);
     filters.append(statusLabel);
+    const patternLabel = node("label", "", "Across-version stability");
+    const patternSelect = node("select");
+    [["", "All patterns"], ["unstable", "Changed direction repeatedly"], ["stable", "No reversal"]]
+      .forEach(([value, label]) => { const option = node("option", "", label); option.value = value; patternSelect.append(option); });
+    patternLabel.append(patternSelect);
+    filters.append(patternLabel);
     let classSelect;
     if (classification) {
       const classLabel = node("label", "", "Actual class");
@@ -402,6 +408,7 @@
     const updateDownload = () => {
       const parameters = new URLSearchParams();
       if (statusSelect.value) parameters.set("status", statusSelect.value);
+      if (patternSelect.value) parameters.set("pattern", patternSelect.value);
       if (classSelect?.value) parameters.set("class", classSelect.value);
       download.href = `/api/projects/${encodeURIComponent(project.id)}/cohorts.csv${parameters.size ? `?${parameters}` : ""}`;
     };
@@ -416,11 +423,22 @@
       cases.replaceChildren(node("p", "table-note", "Loading cross-version outcomes…"));
       const parameters = new URLSearchParams({ offset: String(offset), limit: "50" });
       if (statusSelect.value) parameters.set("status", statusSelect.value);
+      if (patternSelect.value) parameters.set("pattern", patternSelect.value);
       if (classSelect?.value) parameters.set("class", classSelect.value);
       try {
         const result = await request(`/api/projects/${project.id}/cohorts?${parameters}`);
         if (selected?.id !== project.id || cases.dataset.requestId !== requestId) return;
         summary.replaceChildren();
+        const selectedTotal = classSelect?.value ? result.trajectory_sample_count : result.sample_count;
+        const stability = node("div", "project-review-tiles");
+        [["Changed direction repeatedly", result.stability.selected_unstable], ["No reversal", result.stability.selected_stable]]
+          .forEach(([label, value]) => {
+            const card = node("div", "project-review-tile");
+            card.append(node("strong", "", String(value)), node("span", "", label)); stability.append(card);
+          });
+        summary.append(stability, node("p", "table-note", classification
+          ? `Across ${selectedTotal} ${classSelect?.value ? "samples in this class" : "saved samples"}, a repeated change means correctness switched at least twice between consecutive versions.`
+          : `Across ${selectedTotal} saved samples, a reversal means absolute error first moved one way and later the other way. Equal-error steps are ignored.`));
         const evolution = node("section", "project-cohort-evolution");
         evolution.append(node("h4", "", `How ${classSelect?.value ? `class ${classSelect.value}` : "the same samples"} changed as versions arrived`));
         evolution.append(node("p", "table-note", classification
@@ -461,7 +479,7 @@
           [["Never correct", result.counts.never_correct], ["Lost prior success", result.counts.lost_prior_success], ["Latest correct", result.counts.latest_correct]].forEach(([label, value]) => {
             const card = node("div", "project-review-tile"); card.append(node("strong", "", String(value)), node("span", "", label)); cards.append(card);
           });
-          summary.append(cards, node("p", "table-note", "Counts above cover the full fixed dataset; filters below change only the case list."));
+          summary.append(cards, node("p", "table-note", "Outcome counts cover the full fixed dataset. Stability counts follow the actual-class filter. Outcome and stability filters change only the case list."));
           const classTable = node("table", "comparison-table");
           const head = node("tr");
           ["Actual class", "Samples", "Best version", "Best accuracy", "Latest accuracy", "Gap", "Never correct", "Lost prior success"].forEach((label) => head.append(node("th", "", label)));
@@ -486,7 +504,8 @@
         const table = node("table", "comparison-table");
         const head = node("tr");
         [...(result.has_images ? ["Image"] : []), "Sample", "Actual", "Latest prediction",
-          ...(classification ? ["Outcome", "Correct versions"] : ["Best version", "Best absolute error", "Latest absolute error", "Gap"]), "History"].forEach((label) => head.append(node("th", "", label)));
+          ...(classification ? ["Outcome", "Correct versions"] : ["Best version", "Best absolute error", "Latest absolute error", "Gap"]),
+          classification ? "Correctness switches" : "Error reversals", "Version path", "History"].forEach((label) => head.append(node("th", "", label)));
         table.append(head);
         result.cases.forEach((item) => {
           const row = node("tr");
@@ -506,6 +525,22 @@
               item.best_error.toFixed(3), item.latest_error.toFixed(3), item.gap_to_sample_best.toFixed(3)]
               .forEach((value) => row.append(node("td", "", value)));
           }
+          row.append(node("td", item.direction_changes ? "project-loss" : "", String(item.direction_changes)));
+          const path = node("div", "project-cohort-path");
+          if (classification) {
+            item.version_outcomes.forEach((correct, index) => {
+              const marker = node("span", correct ? "project-cohort-right" : "project-cohort-wrong", `V${index + 1}`);
+              marker.title = `V${index + 1}: ${correct ? "correct" : "wrong"}`;
+              path.append(marker);
+            });
+          } else {
+            item.version_errors.forEach((error, index) => {
+              const marker = node("span", "project-cohort-error", `V${index + 1}: ${error.toFixed(2)}`);
+              marker.title = `V${index + 1} absolute error: ${error.toFixed(4)}`;
+              path.append(marker);
+            });
+          }
+          const pathCell = node("td"); pathCell.append(path); row.append(pathCell);
           const action = node("button", "secondary-action", "View history"); action.type = "button";
           action.addEventListener("click", () => inspectSample(item.sample_id));
           const cell = node("td"); cell.append(action); row.append(cell); table.append(row);
@@ -522,6 +557,7 @@
       } catch (error) { if (cases.dataset.requestId === requestId) cases.replaceChildren(node("p", "project-loss", error.message)); }
     };
     statusSelect.addEventListener("change", () => { updateDownload(); load(); });
+    patternSelect.addEventListener("change", () => { updateDownload(); load(); });
     classSelect?.addEventListener("change", () => { updateDownload(); load(); });
     load();
   }
@@ -685,7 +721,10 @@
     const cohortBody = node("div");
     cohortPanel.append(cohortBody);
     cohortPanel.addEventListener("toggle", () => {
-      if (cohortPanel.open && !cohortBody.childElementCount) renderCohortInsights(cohortBody, project, inspectSample);
+      if (cohortPanel.open && !cohortBody.dataset.loaded) {
+        cohortBody.dataset.loaded = "true";
+        renderCohortInsights(cohortBody, project, inspectSample);
+      }
     });
     comparison.append(cohortPanel);
     const pairBox = node("div", "project-pair-results");

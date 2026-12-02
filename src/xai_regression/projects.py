@@ -666,7 +666,8 @@ class ProjectStore:
                 "history": history}
 
     def cohort_insights(self, project_id: str, *, class_label: str | None = None,
-                        status: str | None = None, offset: int = 0, limit: int | None = 50) -> dict:
+                        status: str | None = None, pattern: str | None = None,
+                        offset: int = 0, limit: int | None = 50) -> dict:
         """Summarize fixed-sample outcomes across every saved version, then page cases."""
         if offset < 0 or (limit is not None and not 1 <= limit <= 100):
             raise ValueError("Sample offset must be non-negative and page size must be 1 to 100.")
@@ -678,6 +679,8 @@ class ProjectStore:
         allowed = {None, "never_correct", "lost_prior_success", "latest_correct"} if classification else {None, "behind_sample_best", "latest_sample_best"}
         if status not in allowed:
             raise ValueError("Unknown cohort status filter.")
+        if pattern not in {None, "unstable", "stable"}:
+            raise ValueError("Unknown stability pattern filter.")
         if classification:
             classes = {item["label"] for item in versions[0]["class_metrics"]}
             if class_label is not None and class_label not in classes:
@@ -702,6 +705,9 @@ class ProjectStore:
         directory = self._directory(project_id)
         records = [json.loads((directory / f"v{version['number']}_predictions.json").read_text(encoding="utf-8"))["rows"] for version in versions]
         rows = []
+        unstable_count = 0
+        selected_unstable_count = 0
+        selected_sample_count = 0
         gap_total = 0.0
         trajectory = [{"version": version["number"], "filename": version["filename"],
                        **({"never_correct": 0, "lost_prior_success": 0, "correct": 0} if classification else
@@ -712,8 +718,14 @@ class ProjectStore:
             if any(item["sample_id"] != first["sample_id"] or item["actual"] != first["actual"] for item in aligned):
                 raise ValueError("Saved version predictions are not aligned to the project dataset.")
             actual = first["actual"]
+            in_class = class_label is None or str(actual) == class_label
+            if in_class:
+                selected_sample_count += 1
             if classification:
-                correct_versions = [index + 1 for index, item in enumerate(aligned) if item["prediction"] == actual]
+                outcomes = [item["prediction"] == actual for item in aligned]
+                correct_versions = [index + 1 for index, correct in enumerate(outcomes) if correct]
+                switches = sum(before != after for before, after in zip(outcomes, outcomes[1:]))
+                unstable = switches >= 2
                 if class_label is None or str(actual) == class_label:
                     seen_correct = False
                     for index, item in enumerate(aligned):
@@ -731,9 +743,15 @@ class ProjectStore:
                 class_lookup[str(actual)][category] += 1
                 row = {"sample_id": first["sample_id"], "actual": actual,
                        "latest_prediction": aligned[-1]["prediction"], "status": category,
-                       "correct_versions": correct_versions}
+                       "correct_versions": correct_versions, "version_outcomes": outcomes,
+                       "direction_changes": switches}
             else:
                 errors = [abs(item["prediction"] - actual) for item in aligned]
+                directions = [1 if next_error - error > 1e-12 else -1 if error - next_error > 1e-12 else 0
+                              for error, next_error in zip(errors, errors[1:])]
+                nonzero_directions = [direction for direction in directions if direction]
+                reversals = sum(before != after for before, after in zip(nonzero_directions, nonzero_directions[1:]))
+                unstable = reversals >= 1
                 best_so_far = float("inf")
                 for index, error in enumerate(errors):
                     best_so_far = min(best_so_far, error)
@@ -749,14 +767,20 @@ class ProjectStore:
                 row = {"sample_id": first["sample_id"], "actual": actual,
                        "latest_prediction": aligned[-1]["prediction"], "status": category,
                        "best_version": best_index + 1, "best_error": errors[best_index],
-                       "latest_error": errors[-1], "gap_to_sample_best": gap}
-            if (class_label is None or str(actual) == class_label) and (status is None or status == category):
+                       "latest_error": errors[-1], "gap_to_sample_best": gap,
+                       "version_errors": errors, "direction_changes": reversals}
+            unstable_count += unstable
+            if in_class:
+                selected_unstable_count += unstable
+            if in_class and (status is None or status == category) and (pattern is None or (pattern == "unstable") == unstable):
                 rows.append(row)
         if classification:
-            rows.sort(key=lambda item: {"never_correct": 0, "lost_prior_success": 1, "latest_correct": 2}[item["status"]])
+            rows.sort(key=lambda item: (-item["direction_changes"],
+                                        {"never_correct": 0, "lost_prior_success": 1, "latest_correct": 2}[item["status"]],
+                                        item["sample_id"]))
             class_summary.sort(key=lambda item: (-item["gap_to_best"], -item["lost_prior_success"], item["label"]))
         else:
-            rows.sort(key=lambda item: (-item["gap_to_sample_best"], item["sample_id"]))
+            rows.sort(key=lambda item: (-item["direction_changes"], -item["gap_to_sample_best"], item["sample_id"]))
         if not classification:
             for point in trajectory:
                 point["mean_gap_to_best_so_far"] = point.pop("gap_total") / len(records[0])
@@ -766,32 +790,41 @@ class ProjectStore:
             item["has_image"] = item["sample_id"] in image_names
         return {"project_id": project_id, "task": metadata["task"], "latest_version": len(versions),
                 "sample_count": len(records[0]), "counts": counts, "classes": class_summary,
+                "stability": {"unstable": unstable_count, "stable": len(records[0]) - unstable_count,
+                              "selected_unstable": selected_unstable_count,
+                              "selected_stable": selected_sample_count - selected_unstable_count},
                 "trajectory": trajectory,
                 "trajectory_sample_count": class_lookup[class_label]["count"] if class_label is not None else len(records[0]),
                 "mean_gap_to_sample_best": gap_total / len(records[0]) if not classification else None,
-                "class_label": class_label, "status": status, "total": len(rows), "offset": offset,
+                "class_label": class_label, "status": status, "pattern": pattern,
+                "total": len(rows), "offset": offset,
                 "limit": limit if limit is not None else len(rows), "has_more": offset + len(shown) < len(rows), "cases": shown,
                 "has_images": bool(image_names)}
 
     def export_cohort_csv(self, project_id: str, *, class_label: str | None = None,
-                          status: str | None = None) -> bytes:
+                          status: str | None = None, pattern: str | None = None) -> bytes:
         """Export all matching cross-version cases; keep the page-size API bounded."""
-        result = self.cohort_insights(project_id, class_label=class_label, status=status, limit=None)
+        result = self.cohort_insights(project_id, class_label=class_label, status=status,
+                                      pattern=pattern, limit=None)
         output = StringIO()
         writer = csv.writer(output)
         if result["task"] == "classification":
-            writer.writerow(["sample_id", "actual", "latest_version", "latest_prediction", "status", "correct_versions"])
+            writer.writerow(["sample_id", "actual", "latest_version", "latest_prediction", "status",
+                             "correct_versions", "correctness_switches", "version_outcomes"])
             for row in result["cases"]:
                 writer.writerow([_safe_csv_cell(row["sample_id"]), _safe_csv_cell(row["actual"]),
                                  result["latest_version"], _safe_csv_cell(row["latest_prediction"]),
-                                 row["status"], ";".join(map(str, row["correct_versions"]))])
+                                 row["status"], ";".join(map(str, row["correct_versions"])),
+                                 row["direction_changes"], ";".join("correct" if value else "wrong" for value in row["version_outcomes"])])
         else:
             writer.writerow(["sample_id", "actual", "latest_version", "latest_prediction", "status",
-                             "best_version", "best_absolute_error", "latest_absolute_error", "gap_to_sample_best"])
+                             "best_version", "best_absolute_error", "latest_absolute_error", "gap_to_sample_best",
+                             "error_direction_reversals", "version_absolute_errors"])
             for row in result["cases"]:
                 writer.writerow([_safe_csv_cell(row["sample_id"]), row["actual"], result["latest_version"],
                                  row["latest_prediction"], row["status"], row["best_version"],
-                                 row["best_error"], row["latest_error"], row["gap_to_sample_best"]])
+                                 row["best_error"], row["latest_error"], row["gap_to_sample_best"],
+                                 row["direction_changes"], ";".join(str(value) for value in row["version_errors"])])
         return output.getvalue().encode("utf-8-sig")
 
     def compare_pair(

@@ -267,6 +267,11 @@ to individual saved prediction histories and support filtered, paged review.
 The same view charts how these outcomes changed after each version was saved,
 and exports every case matching the selected filters as a CSV. These are
 descriptive counts on the project's fixed labelled data, not significance tests.
+The stability filter highlights samples that changed direction across saved
+versions. For classification, it requires at least two switches between correct
+and wrong. For regression, it requires an absolute-error direction reversal
+(ties are ignored). Each listed sample shows its version path and reversal
+count; the filtered CSV includes the full path across all saved versions.
 For tabular classification projects, expand **How did feature explanations
 change across versions?** and calculate the rankings on demand. Tree SHAP and
 LIME use bounded rows from the same saved dataset, and their feature ranks are
