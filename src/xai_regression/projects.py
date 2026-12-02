@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import re
 import threading
+from io import BytesIO
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from uuid import uuid4
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 import numpy as np
 from sklearn.metrics import f1_score
@@ -26,6 +27,8 @@ from xai_regression.upload_comparison import (
     parse_manifest,
     validate_model_features,
 )
+
+MAX_PROJECT_ARCHIVE_BYTES = 200 * 1024 * 1024
 
 
 def _now() -> str:
@@ -134,6 +137,84 @@ class ProjectStore:
 
     def get_project(self, project_id: str) -> dict:
         return self._read(self._directory(project_id))
+
+    def export_project(self, project_id: str) -> bytes:
+        """Pack one complete project for transfer to another local installation."""
+        with self._lock:
+            directory = self._directory(project_id)
+            metadata = self._read(directory)
+            names = ["project.json", "dataset.csv", "manifest.json"]
+            if (directory / "images.zip").is_file():
+                names.append("images.zip")
+            for version in metadata["versions"]:
+                number = version["number"]
+                names.extend([f"v{number}.joblib", f"v{number}_predictions.json"])
+            if sum((directory / name).stat().st_size for name in names) > MAX_PROJECT_ARCHIVE_BYTES:
+                raise ValueError("Project backup exceeds the 200 MB local limit.")
+            output = BytesIO()
+            with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
+                for name in names:
+                    archive.write(directory / name, name)
+            return output.getvalue()
+
+    def import_project(self, payload: bytes) -> dict:
+        """Validate a project archive without loading its serialized models."""
+        try:
+            with ZipFile(BytesIO(payload)) as archive:
+                entries = archive.infolist()
+                names = [entry.filename for entry in entries]
+                if len(names) != len(set(names)) or any("/" in name or "\\" in name or name.startswith(".") for name in names):
+                    raise ValueError("Project archive contains invalid or duplicate paths.")
+                if sum(entry.file_size for entry in entries) > MAX_PROJECT_ARCHIVE_BYTES:
+                    raise ValueError("Project archive expands beyond the 200 MB local limit.")
+                if "project.json" not in names:
+                    raise ValueError("Project archive is missing project.json.")
+                metadata = json.loads(archive.read("project.json"))
+                if not isinstance(metadata, dict) or metadata.get("task") not in {"classification", "regression"}:
+                    raise ValueError("Project archive has invalid metadata.")
+                versions = metadata.get("versions")
+                if not isinstance(versions, list) or not versions or len(versions) > 1000:
+                    raise ValueError("Project archive has invalid versions.")
+                expected = {"project.json", "dataset.csv", "manifest.json"}
+                if "images.zip" in names:
+                    expected.add("images.zip")
+                for index, version in enumerate(versions, start=1):
+                    if not isinstance(version, dict) or version.get("number") != index:
+                        raise ValueError("Project archive has an invalid version order.")
+                    expected.update({f"v{index}.joblib", f"v{index}_predictions.json"})
+                if set(names) != expected:
+                    raise ValueError("Project archive has missing or unexpected files.")
+                dataset = archive.read("dataset.csv")
+                if artifact_fingerprint(metadata["dataset"]["filename"], dataset) != metadata["dataset"]:
+                    raise ValueError("Project dataset fingerprint does not match its metadata.")
+                manifest = archive.read("manifest.json")
+                _, _, labels, ids = _features_and_labels(metadata["task"], (metadata["dataset"]["filename"], dataset), manifest)
+                if len(ids) != metadata.get("sample_count"):
+                    raise ValueError("Project sample count does not match its dataset.")
+                actual = [float(value) if metadata["task"] == "regression" else str(_json_value(value)) for value in labels]
+                for index, version in enumerate(versions, start=1):
+                    model = archive.read(f"v{index}.joblib")
+                    if artifact_fingerprint(version["fingerprint"]["filename"], model) != version["fingerprint"]:
+                        raise ValueError(f"V{index} model fingerprint does not match its metadata.")
+                    rows = json.loads(archive.read(f"v{index}_predictions.json"))["rows"]
+                    if not isinstance(rows, list) or len(rows) != len(ids) or any(
+                        not isinstance(row, dict) or row.get("sample_id") != sample_id or row.get("actual") != label or "prediction" not in row
+                        for row, sample_id, label in zip(rows, ids, actual)
+                    ):
+                        raise ValueError(f"V{index} predictions are not aligned to the dataset.")
+                if "images.zip" in names:
+                    load_uploaded_images(archive.read("images.zip"), "images.zip")
+                restored = {**metadata, "id": uuid4().hex, "name": _safe_name(metadata["name"])}
+                with self._lock:
+                    with TemporaryDirectory(dir=self.root) as temporary:
+                        directory = Path(temporary)
+                        for name in expected - {"project.json"}:
+                            (directory / name).write_bytes(archive.read(name))
+                        self._write(directory / "project.json", restored)
+                        directory.rename(self.root / restored["id"])
+                return restored
+        except (BadZipFile, KeyError, TypeError, OverflowError, json.JSONDecodeError) as error:
+            raise ValueError("Project archive is invalid or incomplete.") from error
 
     def set_baseline(self, project_id: str, version: int) -> dict:
         """Remember an earlier reference version independently for each project."""

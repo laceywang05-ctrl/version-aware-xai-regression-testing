@@ -230,6 +230,11 @@ model. Historical models can be included at creation. Later, upload one or more
 new trusted models in order; the local server evaluates all of them on the saved
 dataset and appends V2, V3, and so on. Project histories
 are kept separately under `artifacts/projects/` and survive server restarts.
+To move a project to another local installation, download its complete backup
+ZIP and restore it there as a separate project. The ZIP includes trusted model
+files, labelled data, images when supplied, and all saved version results; keep
+it private. Restoring requires confirming that its model files are trusted and
+is subject to the local 200 MB upload limit.
 Each version can have a short saved note describing the training or model change.
 Click **Compare saved versions** to compare the latest model with every earlier
 version. The result shows an overall accuracy or MAE line chart, plus a
