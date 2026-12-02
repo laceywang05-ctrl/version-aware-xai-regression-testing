@@ -267,6 +267,15 @@ to individual saved prediction histories and support filtered, paged review.
 The same view charts how these outcomes changed after each version was saved,
 and exports every case matching the selected filters as a CSV. These are
 descriptive counts on the project's fixed labelled data, not significance tests.
+Expand **See where the latest version breaks new ground** to compare its saved
+predictions with every earlier version at once. Classification cases are split
+into first-time correct, newly wrong after all earlier versions were correct,
+mixed-history correct or wrong, always correct, and never correct. A per-class
+table shows where those changes happened. Regression cases show whether the
+latest absolute error is a new per-sample best, a new worst, or inside the
+earlier range. Filter by outcome and actual class, inspect a sample's full
+history, or export every matching row as CSV. A tie with an earlier error is
+inside the earlier range; this is a descriptive view, not a significance test.
 The stability filter highlights samples that changed direction across saved
 versions. For classification, it requires at least two switches between correct
 and wrong. For regression, it requires an absolute-error direction reversal

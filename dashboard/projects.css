@@ -94,6 +94,20 @@
 .project-cohort-path span { display:inline-block; padding:.2rem .35rem; border-radius:.35rem; font-size:.76rem; font-weight:700; white-space:nowrap; }
 .project-cohort-right { background:#dff2e9; color:#176b53; }
 .project-cohort-wrong { background:#ffeadf; color:#9d421d; }
+.project-frontier-panel .project-review-download { display:inline-block; margin:.7rem 0; }
+.project-frontier-summary { margin:1rem 0 1.5rem; }
+.project-frontier-summary h4 { margin:1.35rem 0 .5rem; }
+.project-frontier-tiles { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.7rem; }
+.project-frontier-tile { display:grid; gap:.25rem; padding:.85rem; border:1px solid #d5e3e8; border-radius:.7rem; background:#fff; }
+.project-frontier-tile strong { font-size:1.5rem; font-variant-numeric:tabular-nums; }
+.project-frontier-tile span { color:var(--muted); line-height:1.35; }
+.project-frontier-gain { border-top:3px solid #248567; }
+.project-frontier-loss { border-top:3px solid #e8753c; }
+.project-frontier-case-table { min-width:54rem; }
+.project-frontier-case-table .project-history-image { width:52px; height:52px; margin:0; }
+.project-frontier-case-table button { white-space:nowrap; }
+@media(max-width:700px) { .project-frontier-tiles { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:480px) { .project-frontier-tiles { grid-template-columns:1fr; } }
 .project-cohort-error { background:#eaf1f4; color:#385766; }
 @media(max-width:700px) { .project-cohort-summary .project-review-tiles { grid-template-columns:1fr; } }
 @media(max-width:800px) { .project-review-tiles { grid-template-columns:repeat(2,minmax(0,1fr)); } }
