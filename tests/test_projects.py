@@ -122,9 +122,18 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(result["counts"], {"never_correct": 0, "lost_prior_success": 4, "latest_correct": 4})
         self.assertEqual((result["total"], len(result["cases"]), result["has_more"]), (4, 2, True))
         self.assertEqual(result["cases"][0]["correct_versions"], [2])
+        self.assertEqual(result["trajectory_sample_count"], 4)
+        self.assertEqual([(point["never_correct"], point["lost_prior_success"], point["correct"])
+                          for point in result["trajectory"]], [(4, 0, 0), (0, 0, 4), (0, 4, 0)])
+        all_classes = self.store.cohort_insights(project["id"])
+        self.assertEqual(all_classes["trajectory_sample_count"], 8)
+        self.assertEqual((all_classes["trajectory"][-1]["lost_prior_success"], all_classes["trajectory"][-1]["correct"]), (4, 4))
         class_one = next(item for item in result["classes"] if item["label"] == "1")
         self.assertEqual((class_one["best_version"], class_one["best_accuracy"], class_one["latest_accuracy"]), (2, 1.0, 0.0))
         self.assertEqual(self.store.cohort_insights(project["id"], class_label="1", status="lost_prior_success", offset=2)["cases"][0]["sample_id"], "case-6")
+        exported = self.store.export_cohort_csv(project["id"], class_label="1", status="lost_prior_success").decode("utf-8-sig")
+        self.assertEqual(len(exported.splitlines()), 5)
+        self.assertIn("case-4,1,3,0,lost_prior_success,2", exported)
         with self.assertRaisesRegex(ValueError, "Unknown cohort"):
             self.store.cohort_insights(project["id"], status="missing")
         with self.assertRaisesRegex(ValueError, "Unknown actual class"):
@@ -160,6 +169,9 @@ class ProjectStoreTests(unittest.TestCase):
         exported = self.store.export_review_csv(project["id"]).decode("utf-8-sig")
         self.assertIn("improved,'=1+1,1,1,0,2,1,", exported)
         self.assertNotIn("improved,=1+1", exported)
+        cohort_export = self.store.export_cohort_csv(project["id"]).decode("utf-8-sig")
+        self.assertIn("'=1+1", cohort_export)
+        self.assertNotIn("\n=1+1", cohort_export)
 
     def test_review_csv_route_returns_downloadable_content(self):
         dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
@@ -176,6 +188,14 @@ class ProjectStoreTests(unittest.TestCase):
         handler.do_GET()
         handler.send_response.assert_called_once_with(200)
         self.assertIn(b"improved,case-4", handler.wfile.getvalue())
+        self.assertIn("text/csv; charset=utf-8", [call.args[1] for call in handler.send_header.call_args_list])
+        handler.path = f"/api/projects/{project['id']}/cohorts.csv?status=latest_correct"
+        handler.wfile = BytesIO()
+        handler.send_response.reset_mock()
+        handler.send_header.reset_mock()
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(200)
+        self.assertIn(b"latest_correct", handler.wfile.getvalue())
         self.assertIn("text/csv; charset=utf-8", [call.args[1] for call in handler.send_header.call_args_list])
 
     def test_review_and_sample_history_routes(self):
@@ -535,6 +555,10 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(cohorts["cases"][0]["sample_id"], "a")
         self.assertEqual(cohorts["cases"][0]["best_version"], 1)
         self.assertAlmostEqual(cohorts["mean_gap_to_sample_best"], 2 / 3)
+        self.assertEqual([(point["behind_best_so_far"], point["at_best_so_far"])
+                          for point in cohorts["trajectory"]], [(0, 3), (2, 1)])
+        self.assertAlmostEqual(cohorts["trajectory"][1]["mean_gap_to_best_so_far"], 2 / 3)
+        self.assertEqual(len(self.store.export_cohort_csv(project["id"], status="behind_sample_best").decode("utf-8-sig").splitlines()), 3)
         with self.assertRaisesRegex(ValueError, "only available for classification"):
             self.store.cohort_insights(project["id"], class_label="1")
         self.assertEqual(self.store.compare_pair(project["id"], 1, status="improved")["sample_change_total"], 1)

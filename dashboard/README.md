@@ -117,6 +117,14 @@ per-sample gap. This per-sample best can come from different models, so it is
 only a diagnostic. Filter the cases, browse 50 at a time, and open any row's
 saved prediction history. The counts use the fixed labelled dataset and do
 not rerun models or establish statistical significance.
+The version-by-version table shows how many classification samples had never
+been correct, lost an earlier correct result, or were correct at that version.
+For regression it shows how many samples were behind their own best error up
+to each version and the mean gap. Selecting an actual class also focuses the
+classification version table on that class, while the headline counts remain
+project-wide. **Download matching cases (CSV)** exports all
+rows selected by the current status and class filters, including rows beyond
+the visible page. No model is rerun for this export.
 Use **Inspect Vn** beside any earlier version to see that specific pair's
 class accuracy changes and changed predictions (or absolute-error changes for
 regression). To inspect two historical versions, choose the earlier and later

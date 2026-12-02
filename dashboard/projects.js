@@ -397,6 +397,16 @@
       filters.append(classLabel);
     }
     container.append(filters);
+    const download = node("a", "secondary-action project-review-download", "Download matching cases (CSV)");
+    download.setAttribute("download", `project-${project.id.slice(0, 8)}-cohorts.csv`);
+    const updateDownload = () => {
+      const parameters = new URLSearchParams();
+      if (statusSelect.value) parameters.set("status", statusSelect.value);
+      if (classSelect?.value) parameters.set("class", classSelect.value);
+      download.href = `/api/projects/${encodeURIComponent(project.id)}/cohorts.csv${parameters.size ? `?${parameters}` : ""}`;
+    };
+    updateDownload();
+    container.append(download);
     const summary = node("div", "project-cohort-summary");
     const cases = node("div");
     container.append(summary, cases);
@@ -411,6 +421,41 @@
         const result = await request(`/api/projects/${project.id}/cohorts?${parameters}`);
         if (selected?.id !== project.id || cases.dataset.requestId !== requestId) return;
         summary.replaceChildren();
+        const evolution = node("section", "project-cohort-evolution");
+        evolution.append(node("h4", "", `How ${classSelect?.value ? `class ${classSelect.value}` : "the same samples"} changed as versions arrived`));
+        evolution.append(node("p", "table-note", classification
+          ? `The bars show never-correct and previously-correct-but-now-wrong samples at each saved version. ${classSelect?.value ? "Only the selected actual class is shown." : "All actual classes are shown."}`
+          : "The bars show samples whose error was higher than their own best error up to that version. The reference can differ by sample."));
+        const evolutionTable = node("table", "comparison-table");
+        const evolutionHead = node("tr");
+        (classification
+          ? ["Version", "Never correct", "Lost earlier success", "Correct now", "Still wrong (share of all samples)"]
+          : ["Version", "Behind best so far", "At best so far", "Mean gap", "Behind (share of all samples)"])
+          .forEach((label) => evolutionHead.append(node("th", "", label)));
+        evolutionTable.append(evolutionHead);
+        result.trajectory.forEach((point) => {
+          const row = node("tr");
+          row.append(node("td", "", `V${point.version} · ${point.filename}`));
+          const first = classification ? point.never_correct : point.behind_best_so_far;
+          const second = classification ? point.lost_prior_success : point.at_best_so_far;
+          row.append(node("td", "", String(first)), node("td", "", String(second)),
+            node("td", "", classification ? String(point.correct) : point.mean_gap_to_best_so_far.toFixed(3)));
+          const track = node("div", "project-cohort-bar");
+          const never = node("span", "project-cohort-never");
+          never.style.width = `${first / result.trajectory_sample_count * 100}%`;
+          track.append(never);
+          if (classification) {
+            const lost = node("span", "project-cohort-lost");
+            lost.style.width = `${second / result.trajectory_sample_count * 100}%`;
+            track.append(lost);
+          }
+          track.setAttribute("role", "img");
+          track.setAttribute("aria-label", `${classification ? "Still wrong" : "Behind best so far"}: ${classification ? first + second : first} of ${result.trajectory_sample_count}`);
+          const barCell = node("td"); barCell.append(track); row.append(barCell);
+          evolutionTable.append(row);
+        });
+        const evolutionScroll = node("div", "table-scroll"); evolutionScroll.append(evolutionTable); evolution.append(evolutionScroll);
+        summary.append(evolution);
         if (classification) {
           const cards = node("div", "project-review-tiles");
           [["Never correct", result.counts.never_correct], ["Lost prior success", result.counts.lost_prior_success], ["Latest correct", result.counts.latest_correct]].forEach(([label, value]) => {
@@ -424,7 +469,7 @@
           result.classes.forEach((item) => {
             const row = node("tr");
             const button = node("button", "project-sample-link", item.label); button.type = "button";
-            button.addEventListener("click", () => { classSelect.value = item.label; load(); });
+            button.addEventListener("click", () => { classSelect.value = item.label; updateDownload(); load(); });
             const cell = node("td"); cell.append(button); row.append(cell);
             [item.count, `V${item.best_version}`, `${(item.best_accuracy * 100).toFixed(1)}%`, `${(item.latest_accuracy * 100).toFixed(1)}%`, `${(item.gap_to_best * 100).toFixed(1)} pp`, item.never_correct, item.lost_prior_success].forEach((value) => row.append(node("td", "", String(value))));
             classTable.append(row);
@@ -434,7 +479,10 @@
           summary.append(node("p", "table-note", `${result.counts.behind_sample_best} of ${result.sample_count} samples have higher absolute error in the latest version than in their own best saved version. Mean per-sample gap: ${result.mean_gap_to_sample_best.toFixed(3)}. This is descriptive and does not compare against one single deployable model.`));
         }
         cases.replaceChildren(node("p", "table-note", `Showing ${result.cases.length ? result.offset + 1 : 0}–${result.offset + result.cases.length} of ${result.total} matching samples.`));
-        if (!result.cases.length) return;
+        if (!result.cases.length) {
+          cases.append(node("p", "table-note", result.total ? "No cases on this page." : "No saved samples match these filters. Choose another outcome or class."));
+          return;
+        }
         const table = node("table", "comparison-table");
         const head = node("tr");
         [...(result.has_images ? ["Image"] : []), "Sample", "Actual", "Latest prediction",
@@ -473,8 +521,8 @@
         }
       } catch (error) { if (cases.dataset.requestId === requestId) cases.replaceChildren(node("p", "project-loss", error.message)); }
     };
-    statusSelect.addEventListener("change", () => load());
-    classSelect?.addEventListener("change", () => load());
+    statusSelect.addEventListener("change", () => { updateDownload(); load(); });
+    classSelect?.addEventListener("change", () => { updateDownload(); load(); });
     load();
   }
 

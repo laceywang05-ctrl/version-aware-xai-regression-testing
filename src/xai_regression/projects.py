@@ -89,6 +89,11 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _safe_csv_cell(value: object) -> str:
+    text = str(value)
+    return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
+
+
 def _safe_name(name: str) -> str:
     value = name.strip()
     if not value or len(value) > 100 or any(ord(char) < 32 for char in value):
@@ -621,12 +626,9 @@ class ProjectStore:
         output = StringIO()
         writer = csv.writer(output)
         writer.writerow(["category", "sample_id", "actual", "baseline_version", "baseline_prediction", "latest_version", "latest_prediction", "earlier_correct_versions"])
-        def safe(value):
-            text = str(value)
-            return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
         for row in rows:
-            writer.writerow([safe(row["category"]), safe(row["sample_id"]), safe(row["actual"]), baseline,
-                             safe(row["baseline_prediction"]), target, safe(row["latest_prediction"]),
+            writer.writerow([_safe_csv_cell(row["category"]), _safe_csv_cell(row["sample_id"]), _safe_csv_cell(row["actual"]), baseline,
+                             _safe_csv_cell(row["baseline_prediction"]), target, _safe_csv_cell(row["latest_prediction"]),
                              ";".join(map(str, row["earlier_correct_versions"]))])
         return output.getvalue().encode("utf-8-sig")
 
@@ -664,9 +666,9 @@ class ProjectStore:
                 "history": history}
 
     def cohort_insights(self, project_id: str, *, class_label: str | None = None,
-                        status: str | None = None, offset: int = 0, limit: int = 50) -> dict:
+                        status: str | None = None, offset: int = 0, limit: int | None = 50) -> dict:
         """Summarize fixed-sample outcomes across every saved version, then page cases."""
-        if offset < 0 or not 1 <= limit <= 100:
+        if offset < 0 or (limit is not None and not 1 <= limit <= 100):
             raise ValueError("Sample offset must be non-negative and page size must be 1 to 100.")
         metadata = self.get_project(project_id)
         versions = metadata["versions"]
@@ -701,6 +703,10 @@ class ProjectStore:
         records = [json.loads((directory / f"v{version['number']}_predictions.json").read_text(encoding="utf-8"))["rows"] for version in versions]
         rows = []
         gap_total = 0.0
+        trajectory = [{"version": version["number"], "filename": version["filename"],
+                       **({"never_correct": 0, "lost_prior_success": 0, "correct": 0} if classification else
+                          {"behind_best_so_far": 0, "at_best_so_far": 0, "gap_total": 0.0})}
+                      for version in versions]
         for aligned in zip(*records, strict=True):
             first = aligned[0]
             if any(item["sample_id"] != first["sample_id"] or item["actual"] != first["actual"] for item in aligned):
@@ -708,6 +714,18 @@ class ProjectStore:
             actual = first["actual"]
             if classification:
                 correct_versions = [index + 1 for index, item in enumerate(aligned) if item["prediction"] == actual]
+                if class_label is None or str(actual) == class_label:
+                    seen_correct = False
+                    for index, item in enumerate(aligned):
+                        correct = item["prediction"] == actual
+                        point = trajectory[index]
+                        if correct:
+                            point["correct"] += 1
+                        elif seen_correct:
+                            point["lost_prior_success"] += 1
+                        else:
+                            point["never_correct"] += 1
+                        seen_correct |= correct
                 category = "latest_correct" if len(versions) in correct_versions else "lost_prior_success" if correct_versions else "never_correct"
                 counts[category] += 1
                 class_lookup[str(actual)][category] += 1
@@ -716,6 +734,13 @@ class ProjectStore:
                        "correct_versions": correct_versions}
             else:
                 errors = [abs(item["prediction"] - actual) for item in aligned]
+                best_so_far = float("inf")
+                for index, error in enumerate(errors):
+                    best_so_far = min(best_so_far, error)
+                    point = trajectory[index]
+                    running_gap = max(0.0, error - best_so_far)
+                    point["gap_total"] += running_gap
+                    point["at_best_so_far" if running_gap <= 1e-12 else "behind_best_so_far"] += 1
                 best_index = min(range(len(errors)), key=lambda index: (errors[index], -index))
                 gap = max(0.0, errors[-1] - errors[best_index])
                 category = "latest_sample_best" if gap <= 1e-12 else "behind_sample_best"
@@ -732,16 +757,42 @@ class ProjectStore:
             class_summary.sort(key=lambda item: (-item["gap_to_best"], -item["lost_prior_success"], item["label"]))
         else:
             rows.sort(key=lambda item: (-item["gap_to_sample_best"], item["sample_id"]))
-        shown = [dict(item) for item in rows[offset:offset + limit]]
+        if not classification:
+            for point in trajectory:
+                point["mean_gap_to_best_so_far"] = point.pop("gap_total") / len(records[0])
+        shown = [dict(item) for item in (rows[offset:] if limit is None else rows[offset:offset + limit])]
         image_names = self._sample_image_names(project_id) if (directory / "images.zip").is_file() else {}
         for item in shown:
             item["has_image"] = item["sample_id"] in image_names
         return {"project_id": project_id, "task": metadata["task"], "latest_version": len(versions),
                 "sample_count": len(records[0]), "counts": counts, "classes": class_summary,
+                "trajectory": trajectory,
+                "trajectory_sample_count": class_lookup[class_label]["count"] if class_label is not None else len(records[0]),
                 "mean_gap_to_sample_best": gap_total / len(records[0]) if not classification else None,
                 "class_label": class_label, "status": status, "total": len(rows), "offset": offset,
-                "limit": limit, "has_more": offset + len(shown) < len(rows), "cases": shown,
+                "limit": limit if limit is not None else len(rows), "has_more": offset + len(shown) < len(rows), "cases": shown,
                 "has_images": bool(image_names)}
+
+    def export_cohort_csv(self, project_id: str, *, class_label: str | None = None,
+                          status: str | None = None) -> bytes:
+        """Export all matching cross-version cases; keep the page-size API bounded."""
+        result = self.cohort_insights(project_id, class_label=class_label, status=status, limit=None)
+        output = StringIO()
+        writer = csv.writer(output)
+        if result["task"] == "classification":
+            writer.writerow(["sample_id", "actual", "latest_version", "latest_prediction", "status", "correct_versions"])
+            for row in result["cases"]:
+                writer.writerow([_safe_csv_cell(row["sample_id"]), _safe_csv_cell(row["actual"]),
+                                 result["latest_version"], _safe_csv_cell(row["latest_prediction"]),
+                                 row["status"], ";".join(map(str, row["correct_versions"]))])
+        else:
+            writer.writerow(["sample_id", "actual", "latest_version", "latest_prediction", "status",
+                             "best_version", "best_absolute_error", "latest_absolute_error", "gap_to_sample_best"])
+            for row in result["cases"]:
+                writer.writerow([_safe_csv_cell(row["sample_id"]), row["actual"], result["latest_version"],
+                                 row["latest_prediction"], row["status"], row["best_version"],
+                                 row["best_error"], row["latest_error"], row["gap_to_sample_best"]])
+        return output.getvalue().encode("utf-8-sig")
 
     def compare_pair(
         self, project_id: str, against: int, target: int | None = None,
