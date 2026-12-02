@@ -793,6 +793,165 @@
     load();
   }
 
+  function renderVersionMatrix(container, project, inspectSavedPair) {
+    const classification = project.task === "classification";
+    const total = project.versions.length;
+    const windowStarts = [...new Set([
+      ...Array.from({ length: Math.ceil(total / 20) }, (_, index) => index * 20 + 1).filter((start) => start < total),
+      Math.max(1, total - 19),
+    ])].sort((a, b) => a - b);
+    container.replaceChildren(node("p", "table-note", classification
+      ? "Every cell compares an earlier saved version (row) with a later one (column) on the same labelled samples. Click a cell for the exact changed cases."
+      : "Every cell compares an earlier saved version (row) with a later one (column) on the same labelled samples. Click a cell for the exact error changes."));
+    const controls = node("div", "project-matrix-controls");
+    const windowLabel = node("label", "", "Version window");
+    const windowSelect = node("select");
+    windowStarts.forEach((start) => {
+      const last = Math.min(total, start + 19);
+      const option = node("option", "", `V${start}–V${last}`);
+      option.value = String(start);
+      windowSelect.append(option);
+    });
+    windowSelect.value = String(Math.max(1, total - 19));
+    windowLabel.append(windowSelect);
+    const metricLabel = node("label", "", "Cell measure");
+    const metricSelect = node("select");
+    (classification
+      ? [["disagreement", "Prediction disagreement"], ["metric_change", "Accuracy change"]]
+      : [["disagreement", "Mean prediction gap"], ["metric_change", "MAE change"]]
+    ).forEach(([value, label]) => { const option = node("option", "", label); option.value = value; metricSelect.append(option); });
+    metricLabel.append(metricSelect);
+    const downloadPairs = node("a", "secondary-action", "Download pair matrix CSV");
+    downloadPairs.setAttribute("download", `project-${project.id.slice(0, 8)}-matrix.csv`);
+    const downloadClasses = classification ? node("a", "secondary-action", "Download class accuracy CSV") : null;
+    downloadClasses?.setAttribute("download", `project-${project.id.slice(0, 8)}-class-matrix.csv`);
+    const updateLinks = () => {
+      const query = new URLSearchParams({ start: windowSelect.value });
+      downloadPairs.href = `/api/projects/${encodeURIComponent(project.id)}/matrix.csv?${query}`;
+      if (downloadClasses) downloadClasses.href = `/api/projects/${encodeURIComponent(project.id)}/class-matrix.csv?${query}`;
+    };
+    updateLinks();
+    controls.append(windowLabel, metricLabel, downloadPairs);
+    if (downloadClasses) controls.append(downloadClasses);
+    container.append(controls);
+    const body = node("div", "project-matrix-body"); container.append(body);
+    let current = null;
+    const paint = () => {
+      if (!current) return;
+      body.replaceChildren();
+      const versions = current.versions;
+      const pairs = new Map(current.pairs.map((pair) => [`${pair.earlier}-${pair.later}`, pair]));
+      const changeMode = metricSelect.value === "metric_change";
+      const heading = node("h4", "", changeMode
+        ? classification ? "Accuracy change, percentage points" : "MAE change; lower is better"
+        : classification ? "Prediction disagreement, percent" : "Mean absolute prediction gap");
+      body.append(heading);
+      body.append(node("p", "table-note", changeMode
+        ? "Green means the later version improved; orange means it worsened. These are descriptive differences, not significance tests."
+        : "A larger value means the models made more different predictions. It does not by itself indicate which model is better."));
+      const table = node("table", "comparison-table project-version-matrix");
+      const header = node("tr");
+      const corner = node("th", "", "Earlier ↓ / Later →"); corner.scope = "col"; header.append(corner);
+      versions.forEach((version) => {
+        const cell = node("th", "", `V${version.number}`); cell.scope = "col";
+        cell.title = version.filename; header.append(cell);
+      });
+      table.append(header);
+      versions.forEach((rowVersion) => {
+        const row = node("tr");
+        const rowTitle = node("th", "", `V${rowVersion.number}`); rowTitle.scope = "row"; rowTitle.title = rowVersion.filename;
+        row.append(rowTitle);
+        versions.forEach((columnVersion) => {
+          const cell = node("td");
+          const pair = pairs.get(`${rowVersion.number}-${columnVersion.number}`);
+          if (!pair) { cell.textContent = rowVersion.number === columnVersion.number ? "—" : ""; row.append(cell); return; }
+          const value = changeMode
+            ? classification ? pair.accuracy_change * 100 : pair.mae_change
+            : classification ? pair.disagreement_count / pair.sample_count * 100 : pair.mean_prediction_gap;
+          const display = changeMode
+            ? `${value > 0 ? "+" : ""}${value.toFixed(classification ? 1 : 3)}${classification ? " pp" : ""}`
+            : `${value.toFixed(classification ? 1 : 3)}${classification ? "%" : ""}`;
+          const favorable = changeMode && (classification ? value > 1e-12 : value < -1e-12);
+          const unfavorable = changeMode && (classification ? value < -1e-12 : value > 1e-12);
+          cell.className = favorable ? "project-heat-gain" : unfavorable ? "project-heat-loss" : "";
+          if (!changeMode) {
+            const intensity = classification ? value / 100 : value / Math.max(
+              ...current.pairs.map((item) => item.mean_prediction_gap), 1e-12);
+            cell.style.backgroundColor = `rgba(27, 111, 141, ${Math.min(0.38, 0.04 + intensity * 0.34)})`;
+          }
+          const action = node("button", "project-matrix-cell", display); action.type = "button";
+          action.title = `V${pair.earlier} ${pair.earlier_filename} → V${pair.later} ${pair.later_filename}; ${classification
+            ? `${pair.disagreement_count} different predictions, ${pair.improved} fixed, ${pair.regressed} newly wrong`
+            : `${pair.improved} lower-error and ${pair.regressed} higher-error samples`}. Open exact cases.`;
+          action.addEventListener("click", () => inspectSavedPair(pair.earlier, pair.later, action));
+          cell.append(action); row.append(cell);
+        });
+        table.append(row);
+      });
+      const scroll = node("div", "table-scroll"); scroll.append(table); body.append(scroll);
+      const largest = [...current.pairs].sort((a, b) => (classification
+        ? b.disagreement_count - a.disagreement_count
+        : b.mean_prediction_gap - a.mean_prediction_gap) || a.earlier - b.earlier).slice(0, 8);
+      body.append(node("h4", "", "Pairs with the largest prediction changes"));
+      const pairTable = node("table", "comparison-table project-matrix-summary");
+      const pairHead = node("tr");
+      ["Version pair", classification ? "Disagreement" : "Mean prediction gap",
+        classification ? "Accuracy change" : "MAE change", "Improved samples", "Worsened samples", "Detail"]
+        .forEach((label) => pairHead.append(node("th", "", label)));
+      pairTable.append(pairHead);
+      largest.forEach((pair) => {
+        const row = node("tr");
+        const change = classification ? pair.accuracy_change * 100 : pair.mae_change;
+        [ `V${pair.earlier} → V${pair.later}`,
+          classification ? `${((1 - pair.agreement_rate) * 100).toFixed(1)}%` : pair.mean_prediction_gap.toFixed(3),
+          `${change > 0 ? "+" : ""}${change.toFixed(classification ? 1 : 3)}${classification ? " pp" : ""}`,
+          pair.improved, pair.regressed ].forEach((value) => row.append(node("td", "", String(value))));
+        const action = node("button", "secondary-action", "Inspect pair"); action.type = "button";
+        action.addEventListener("click", () => inspectSavedPair(pair.earlier, pair.later, action));
+        const actionCell = node("td"); actionCell.append(action); row.append(actionCell); pairTable.append(row);
+      });
+      const pairScroll = node("div", "table-scroll"); pairScroll.append(pairTable); body.append(pairScroll);
+      if (classification) {
+        body.append(node("h4", "", "Accuracy by actual class and version"));
+        body.append(node("p", "table-note", "Each column uses the same saved samples. Darker green means higher accuracy within that class."));
+        const classTable = node("table", "comparison-table project-matrix-classes");
+        const classHead = node("tr");
+        ["Actual class", "Samples", ...versions.map((version) => `V${version.number}`)].forEach((label) => classHead.append(node("th", "", label)));
+        classTable.append(classHead);
+        versions[0].class_metrics.forEach((classInfo) => {
+          const row = node("tr");
+          row.append(node("th", "", classInfo.label), node("td", "", String(classInfo.count)));
+          versions.forEach((version) => {
+            const item = version.class_metrics.find((entry) => entry.label === classInfo.label);
+            const value = item?.accuracy ?? 0;
+            const cell = node("td", "", `${(value * 100).toFixed(1)}%`);
+            cell.style.backgroundColor = `rgba(36, 133, 103, ${Math.max(0.04, value * 0.32)})`;
+            cell.title = `V${version.number} · ${version.filename}: ${classInfo.label} accuracy ${(value * 100).toFixed(1)}%`;
+            row.append(cell);
+          });
+          classTable.append(row);
+        });
+        const classScroll = node("div", "table-scroll"); classScroll.append(classTable); body.append(classScroll);
+      }
+    };
+    const load = async () => {
+      const requestId = String((Number(body.dataset.requestId) || 0) + 1);
+      body.dataset.requestId = requestId;
+      body.replaceChildren(node("p", "table-note", "Loading saved version comparisons…"));
+      try {
+        const result = await request(`/api/projects/${encodeURIComponent(project.id)}/matrix?${new URLSearchParams({ start: windowSelect.value })}`);
+        if (selected?.id !== project.id || body.dataset.requestId !== requestId) return;
+        current = result;
+        paint();
+      } catch (error) {
+        if (body.dataset.requestId === requestId) body.replaceChildren(node("p", "project-loss", error.message));
+      }
+    };
+    windowSelect.addEventListener("change", () => { updateLinks(); load(); });
+    metricSelect.addEventListener("change", paint);
+    load();
+  }
+
   function renderComparison(report) {
     const project = report.project;
     const versions = project.versions;
@@ -962,6 +1121,19 @@
     });
     pairBox.append(pairChart, pairDetail);
     comparison.append(pairBox);
+    const matrixPanel = node("details", "project-baseline-panel project-matrix-panel");
+    matrixPanel.append(node("summary", "", "Compare every saved model pair in one matrix"));
+    const matrixBody = node("div"); matrixPanel.append(matrixBody);
+    matrixPanel.addEventListener("toggle", () => {
+      if (matrixPanel.open && !matrixBody.dataset.loaded) {
+        matrixBody.dataset.loaded = "true";
+        renderVersionMatrix(matrixBody, project, (earlier, later, action) => {
+          inspectSavedPair(earlier, later, action);
+          pairDetail.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
+      }
+    });
+    comparison.append(matrixPanel);
     const reviewPanel = project.task === "classification" ? node("details", "project-baseline-panel project-review-panel") : null;
     const reviewBody = node("div", "");
     if (reviewPanel) {

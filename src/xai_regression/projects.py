@@ -938,6 +938,112 @@ class ProjectStore:
                                           row["latest_error"], row["change_from_prior_best"]])
         return output.getvalue().encode("utf-8-sig")
 
+    def version_matrix(self, project_id: str, *, start: int | None = None, limit: int = 20) -> dict:
+        """Compare every pair in a bounded chronological window of saved versions."""
+        metadata = self.get_project(project_id)
+        versions = metadata["versions"]
+        if len(versions) < 2:
+            raise ValueError("Add a second version to compare saved models.")
+        if not 2 <= limit <= 20:
+            raise ValueError("Matrix window size must be between 2 and 20 versions.")
+        if start is None:
+            start = max(1, len(versions) - limit + 1)
+        if start < 1 or start >= len(versions):
+            raise ValueError("Matrix start must leave at least two saved versions.")
+        window = versions[start - 1:start - 1 + limit]
+        if len(window) < 2:
+            raise ValueError("Matrix window must contain at least two saved versions.")
+        directory = self._directory(project_id)
+        records = [json.loads((directory / f"v{version['number']}_predictions.json").read_text(encoding="utf-8"))["rows"]
+                   for version in window]
+        first = records[0]
+        for rows in records[1:]:
+            if len(rows) != len(first) or any(
+                old["sample_id"] != new["sample_id"] or old["actual"] != new["actual"]
+                for old, new in zip(first, rows)
+            ):
+                raise ValueError("Saved version predictions are not aligned to the project dataset.")
+        if len(first) != metadata["sample_count"]:
+            raise ValueError("Saved version predictions are not aligned to the project dataset.")
+        classification = metadata["task"] == "classification"
+        pairs = []
+        for old_index, earlier in enumerate(window):
+            old_rows = records[old_index]
+            for new_index in range(old_index + 1, len(window)):
+                later = window[new_index]
+                new_rows = records[new_index]
+                pair = {"earlier": earlier["number"], "later": later["number"],
+                        "earlier_filename": earlier["filename"], "later_filename": later["filename"],
+                        "sample_count": len(first)}
+                if classification:
+                    agreement = sum(old["prediction"] == new["prediction"] for old, new in zip(old_rows, new_rows))
+                    improved = sum(old["prediction"] != old["actual"] and new["prediction"] == new["actual"]
+                                   for old, new in zip(old_rows, new_rows))
+                    regressed = sum(old["prediction"] == old["actual"] and new["prediction"] != new["actual"]
+                                    for old, new in zip(old_rows, new_rows))
+                    pair.update({"agreement_count": agreement, "agreement_rate": agreement / len(first),
+                                 "disagreement_count": len(first) - agreement,
+                                 "improved": improved, "regressed": regressed,
+                                 "accuracy_change": later["metrics"]["accuracy"] - earlier["metrics"]["accuracy"]})
+                else:
+                    prediction_gaps = [abs(new["prediction"] - old["prediction"])
+                                       for old, new in zip(old_rows, new_rows)]
+                    error_changes = [abs(new["prediction"] - new["actual"]) - abs(old["prediction"] - old["actual"])
+                                     for old, new in zip(old_rows, new_rows)]
+                    pair.update({"mean_prediction_gap": sum(prediction_gaps) / len(first),
+                                 "max_prediction_gap": max(prediction_gaps),
+                                 "improved": sum(delta < -1e-12 for delta in error_changes),
+                                 "regressed": sum(delta > 1e-12 for delta in error_changes),
+                                 "unchanged": sum(abs(delta) <= 1e-12 for delta in error_changes),
+                                 "mae_change": later["metrics"]["mae"] - earlier["metrics"]["mae"]})
+                pairs.append(pair)
+        version_summaries = [{"number": item["number"], "filename": item["filename"],
+                              "metric": item["metrics"]["accuracy" if classification else "mae"],
+                              "class_metrics": item["class_metrics"] if classification else []}
+                             for item in window]
+        return {"project_id": project_id, "task": metadata["task"], "sample_count": len(first),
+                "total_versions": len(versions), "start": start, "limit": limit,
+                "versions": version_summaries, "pairs": pairs}
+
+    def export_version_matrix_csv(self, project_id: str, *, start: int | None = None,
+                                  limit: int = 20) -> bytes:
+        """Export all pair summaries in the selected matrix window."""
+        result = self.version_matrix(project_id, start=start, limit=limit)
+        classification = result["task"] == "classification"
+        output = StringIO()
+        writer = csv.writer(output)
+        shared = ["earlier_version", "earlier_filename", "later_version", "later_filename", "samples"]
+        writer.writerow(shared + (["prediction_agreement", "disagreements", "wrong_to_correct",
+                                   "correct_to_wrong", "accuracy_change"] if classification else
+                                  ["mean_prediction_gap", "max_prediction_gap", "lower_error_samples",
+                                   "higher_error_samples", "equal_error_samples", "mae_change"]))
+        for pair in result["pairs"]:
+            row = [pair["earlier"], _safe_csv_cell(pair["earlier_filename"]), pair["later"],
+                   _safe_csv_cell(pair["later_filename"]), pair["sample_count"]]
+            if classification:
+                row += [pair["agreement_rate"], pair["disagreement_count"], pair["improved"],
+                        pair["regressed"], pair["accuracy_change"]]
+            else:
+                row += [pair["mean_prediction_gap"], pair["max_prediction_gap"], pair["improved"],
+                        pair["regressed"], pair["unchanged"], pair["mae_change"]]
+            writer.writerow(row)
+        return output.getvalue().encode("utf-8-sig")
+
+    def export_version_class_matrix_csv(self, project_id: str, *, start: int | None = None,
+                                        limit: int = 20) -> bytes:
+        """Export per-class accuracy for each version in a matrix window."""
+        result = self.version_matrix(project_id, start=start, limit=limit)
+        if result["task"] != "classification":
+            raise ValueError("Class accuracy is only available for classification projects.")
+        output = StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["version", "filename", "actual_class", "samples", "accuracy"])
+        for version in result["versions"]:
+            for item in version["class_metrics"]:
+                writer.writerow([version["number"], _safe_csv_cell(version["filename"]),
+                                 _safe_csv_cell(item["label"]), item["count"], item["accuracy"]])
+        return output.getvalue().encode("utf-8-sig")
+
     def compare_pair(
         self, project_id: str, against: int, target: int | None = None,
         *, status: str | None = None, class_label: str | None = None,
