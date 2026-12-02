@@ -264,6 +264,9 @@ falls behind the best saved version for each class and which samples lost an
 earlier correct prediction. For regression, it identifies samples where the
 latest absolute error exceeds that sample's best saved error. Both views link
 to individual saved prediction histories and support filtered, paged review.
+The same view charts how these outcomes changed after each version was saved,
+and exports every case matching the selected filters as a CSV. These are
+descriptive counts on the project's fixed labelled data, not significance tests.
 For tabular classification projects, expand **How did feature explanations
 change across versions?** and calculate the rankings on demand. Tree SHAP and
 LIME use bounded rows from the same saved dataset, and their feature ranks are
