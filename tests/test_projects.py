@@ -51,6 +51,35 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(result["sample_changes"][0]["sample_id"], "case-4")
         self.assertEqual(result["persistent_failure_total"], 0)
 
+    def test_backup_restores_complete_timeline_without_replacing_original(self):
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        candidate = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Melissa", task="classification", dataset=self.dataset, manifest=self.manifest, model=("baseline.joblib", model_bytes(baseline)))
+        self.store.add_version(project["id"], ("tree.joblib", model_bytes(candidate)))
+        self.store.set_version_note(project["id"], 2, "Better on class 1")
+        archive = self.store.export_project(project["id"])
+        other_root = self.root / "other-installation"
+        restored_store = ProjectStore(other_root)
+        restored = restored_store.import_project(archive)
+        self.assertNotEqual(restored["id"], project["id"])
+        self.assertEqual(restored["versions"][1]["note"], "Better on class 1")
+        self.assertEqual(restored_store.compare(restored["id"])["comparisons"][0]["improved"], 4)
+        self.assertEqual(len(self.store.list_projects()), 1)
+        self.assertEqual(len(restored_store.list_projects()), 1)
+
+    def test_backup_rejects_changed_model_without_creating_project(self):
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        project = self.store.create_project(name="Melissa", task="classification", dataset=self.dataset, manifest=self.manifest, model=("baseline.joblib", model_bytes(baseline)))
+        original = self.store.export_project(project["id"])
+        tampered = BytesIO()
+        with ZipFile(BytesIO(original)) as source, ZipFile(tampered, "w") as target:
+            for name in source.namelist():
+                target.writestr(name, b"changed" if name == "v1.joblib" else source.read(name))
+        destination = ProjectStore(self.root / "restore-destination")
+        with self.assertRaisesRegex(ValueError, "fingerprint"):
+            destination.import_project(tampered.getvalue())
+        self.assertEqual(destination.list_projects(), [])
+
     def test_persistent_failures_include_unchanged_wrong_predictions(self):
         baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
         project = self.store.create_project(name="Recurring errors", task="classification", dataset=self.dataset, manifest=self.manifest, model=("v1.joblib", model_bytes(baseline)))

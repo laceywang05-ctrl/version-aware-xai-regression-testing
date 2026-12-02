@@ -178,6 +178,8 @@ def _handler_class(
             segments = route.strip("/").split("/")
             if route == PROJECTS_ROUTE:
                 project_operation = "create"
+            elif route == PROJECTS_ROUTE + "/import":
+                project_operation = "import"
             elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "versions":
                 project_id = segments[2]
                 project_operation = "version"
@@ -208,6 +210,13 @@ def _handler_class(
                     self.headers.get("Content-Type", ""),
                     self.rfile.read(length),
                 )
+                if project_operation == "import":
+                    if fields.get("trusted", ("", b""))[1] != b"on":
+                        raise ValueError("Confirm that the archive contains trusted model files.")
+                    if "archive" not in fields:
+                        raise ValueError("Choose a project backup ZIP.")
+                    self._send_json(201, project_store.import_project(fields["archive"][1]))
+                    return
                 if project_operation == "baseline":
                     if "version" not in fields:
                         raise ValueError("Choose a baseline version.")
@@ -373,6 +382,16 @@ def _handler_class(
                         media_type, payload = project_store.get_sample_image(segments[2], sample_id)
                         self.send_response(200)
                         self.send_header("Content-Type", media_type)
+                        self.send_header("Content-Length", str(len(payload)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(payload)
+                        return
+                    elif len(segments) == 4 and segments[3] == "export":
+                        payload = project_store.export_project(segments[2])
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/zip")
+                        self.send_header("Content-Disposition", f'attachment; filename="project-{segments[2][:8]}.zip"')
                         self.send_header("Content-Length", str(len(payload)))
                         self.send_header("Cache-Control", "no-store")
                         self.end_headers()

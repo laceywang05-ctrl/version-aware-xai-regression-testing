@@ -257,6 +257,13 @@
         <section id="project-workspace" class="content-section project-workspace" aria-labelledby="project-workspace-heading">
           <div class="section-heading"><div><p class="eyebrow">Saved local workspaces</p><h2 id="project-workspace-heading">Projects and model timeline</h2></div><p>Create a project once. After that, upload only its next trusted model version.</p></div>
           <div class="project-picker"><label for="project-selector">Current project</label><select id="project-selector"><option value="">Choose a project</option></select><span id="project-storage-note">Projects are saved on this computer by the local dashboard server.</span></div>
+          <details class="project-create-panel"><summary>Restore a project backup</summary>
+            <form id="import-project-form" class="project-form">
+              <label>Project backup (.zip)<input name="archive" type="file" accept=".zip" required /></label>
+              <label class="project-trust"><input name="trusted" type="checkbox" required /> I trust the model files in this backup.</label>
+              <button type="submit" class="secondary-action">Restore as a separate project</button>
+            </form>
+          </details>
           <details id="create-project-panel" class="project-create-panel"><summary>Create a new project</summary>
             <form id="create-project-form" class="project-form">
               <label>Project name<input name="name" required maxlength="100" placeholder="e.g. Melissa" /></label>
@@ -273,6 +280,7 @@
           </details>
           <div id="project-detail" hidden>
             <p id="project-context" class="table-note"></p>
+            <button id="export-project-backup" type="button" class="secondary-action">Download complete project backup</button>
             <div id="project-timeline" class="project-timeline" aria-label="Saved model versions"></div>
             <form id="add-version-form" class="project-version-form"><label>Upload one or more new trusted models<input id="project-new-models" type="file" accept=".joblib" multiple required /><small>Check their version order below. The last becomes the newest version.</small></label><div id="project-new-model-order" class="project-history-order" aria-live="polite"></div><label class="project-trust"><input id="version-trust" name="trusted" type="checkbox" required /> I trust these local model files.</label><button type="submit" class="primary-action">Evaluate and save new versions</button></form>
             <button id="compare-project-versions" type="button" class="secondary-action">Compare saved versions</button>
@@ -831,6 +839,6 @@
       <span>Local processing · Saved projects remain on this computer</span>
     </footer>
     <script src="app.js?v=20261116-1" defer></script>
-    <script src="projects.js?v=20261202-1" defer></script>
+    <script src="projects.js?v=20261202-2" defer></script>
   </body>
 </html>

@@ -8,6 +8,8 @@
   const comparison = document.querySelector("#project-comparison");
   const compareButton = document.querySelector("#compare-project-versions");
   const createForm = document.querySelector("#create-project-form");
+  const importForm = document.querySelector("#import-project-form");
+  const exportButton = document.querySelector("#export-project-backup");
   const historyInput = document.querySelector("#project-history-files");
   const historyOrder = document.querySelector("#project-history-order");
   const versionForm = document.querySelector("#add-version-form");
@@ -726,6 +728,29 @@
     if (!picker.value) { selected = null; detail.hidden = true; return; }
     try { renderProject(await request(`/api/projects/${picker.value}`)); }
     catch (error) { message.textContent = error.message; }
+  });
+  exportButton.addEventListener("click", () => {
+    if (!selected) return;
+    const link = node("a");
+    link.href = `/api/projects/${selected.id}/export`;
+    link.download = `project-${selected.id.slice(0, 8)}.zip`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+  });
+  importForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = importForm.querySelector('button[type="submit"]');
+    button.disabled = true;
+    message.textContent = "Checking and restoring the project backup…";
+    try {
+      const project = await request("/api/projects/import", { method: "POST", body: new FormData(importForm) });
+      await refresh(project.id);
+      importForm.reset();
+      importForm.closest("details").open = false;
+      message.textContent = `Restored ${project.name} with ${project.versions.length} saved versions as a separate local project.`;
+    } catch (error) { message.textContent = error.message; }
+    finally { button.disabled = false; }
   });
   createForm.addEventListener("submit", async (event) => {
     event.preventDefault();

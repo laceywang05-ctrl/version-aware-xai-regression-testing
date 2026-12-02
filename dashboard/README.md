@@ -42,6 +42,15 @@ by Git. Later, choose the same project and upload one or more new trusted
 saved CSV before appending the batch; if one fails, none of that batch is saved.
 The total request size is limited to 200 MB by the local server.
 Restarting the local server preserves the project history.
+Use **Download complete project backup** on a selected project to save a ZIP
+containing its dataset, manifest, optional sample images, all saved trusted
+model files, prediction snapshots, version notes, and baseline choice. On a
+different local installation, open **Restore a project backup**, select the ZIP,
+confirm that its model files are trusted, and restore it as a separate project.
+The import checks file names, model and dataset fingerprints, and prediction
+alignment before saving anything. Import uses the same 200 MB request limit as
+other local uploads; keep these backups private because they include the full
+models and labelled data.
 Each version card also has an optional short note for recording what changed
 in that model. Open **Add version note** or **Edit version note**, enter up to
 240 characters, and save. Notes remain with the project across restarts and
