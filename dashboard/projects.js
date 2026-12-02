@@ -99,6 +99,62 @@
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
+  function renderExplanationTimeline(container, result) {
+    container.replaceChildren();
+    if (!result.available) {
+      container.append(node("p", "table-note", result.reason));
+      return;
+    }
+    container.append(node("p", "table-note", result.note));
+    const versions = result.project.versions;
+    const picker = node("label", "project-class-picker", "Explanation method");
+    const select = node("select");
+    [["tree_shap", "Tree SHAP"], ["lime", "LIME"]].forEach(([value, label]) => {
+      const option = node("option", "", label);
+      option.value = value;
+      select.append(option);
+    });
+    picker.append(select);
+    container.append(picker);
+    const body = node("div", "");
+    container.append(body);
+    const draw = () => {
+      body.replaceChildren();
+      const method = select.value;
+      const available = versions.filter((version) => version.explanations?.[method]?.available);
+      if (!available.length) {
+        body.append(node("p", "table-note", versions[0].explanations?.[method]?.note || "This method is unavailable for these models."));
+        return;
+      }
+      const missing = versions.filter((version) => !version.explanations?.[method]?.available);
+      if (missing.length) body.append(node("p", "table-note", `Unavailable for ${missing.map((version) => `V${version.number}`).join(", ")}: ${missing[0].explanations[method].note}`));
+      const baseline = versions.find((version) => version.number === Number(result.project.baseline_version)) || versions[0];
+      const baselineFeatures = baseline.explanations[method]?.available ? baseline.explanations[method].features : [];
+      const latestFeatures = versions.at(-1).explanations[method]?.available ? versions.at(-1).explanations[method].features : [];
+      const featured = [...new Set([...baselineFeatures.slice(0, 5), ...latestFeatures.slice(0, 5)].map((item) => item.feature))];
+      if (!featured.length) featured.push(...available[0].explanations[method].features.slice(0, 5).map((item) => item.feature));
+      const table = node("table", "comparison-table");
+      const head = node("tr");
+      ["Feature", ...versions.map((version) => `V${version.number} rank`)].forEach((label) => head.append(node("th", "", label)));
+      table.append(head);
+      featured.forEach((feature) => {
+        const row = node("tr");
+        row.append(node("th", "", feature));
+        versions.forEach((version) => {
+          const features = version.explanations?.[method]?.available ? version.explanations[method].features : [];
+          const index = features.findIndex((item) => item.feature === feature);
+          row.append(node("td", "", index < 0 ? "—" : String(index + 1)));
+        });
+        table.append(row);
+      });
+      const scroll = node("div", "table-scroll");
+      scroll.append(table);
+      body.append(node("p", "table-note", `Feature ranks from saved baseline V${baseline.number} and latest V${versions.at(-1).number}; 1 means most influential within this method. A changed rank shows a changed explanation, not necessarily a changed prediction.`), scroll);
+    };
+    select.addEventListener("change", draw);
+    draw();
+  }
+
   function svgNode(tag, attributes = {}, value) {
     const item = document.createElementNS("http://www.w3.org/2000/svg", tag);
     Object.entries(attributes).forEach(([name, entry]) => item.setAttribute(name, String(entry)));
@@ -404,6 +460,25 @@
     });
     stepwise.append(stepChart);
     comparison.append(stepwise);
+    const explanations = node("details", "project-baseline-panel");
+    explanations.append(node("summary", "", "How did feature explanations change across versions?"));
+    const explanationBody = node("div", "");
+    const explanationButton = node("button", "secondary-action", "Calculate and save explanation rankings");
+    explanationButton.type = "button";
+    explanationButton.addEventListener("click", async () => {
+      explanationButton.disabled = true;
+      explanationBody.replaceChildren(node("p", "table-note", "Calculating explanations for saved models. This can take a minute…"));
+      try {
+        const result = await request(`/api/projects/${project.id}/explanations`);
+        renderExplanationTimeline(explanationBody, result);
+        explanationButton.remove();
+      } catch (error) {
+        explanationBody.replaceChildren(node("p", "project-loss", `Could not calculate explanations: ${error.message}`));
+        explanationButton.disabled = false;
+      }
+    });
+    explanations.append(node("p", "table-note", "Available for tabular classification projects. Results are saved with this project and included in its backup. Models without a compatible method are marked unavailable."), explanationButton, explanationBody);
+    comparison.append(explanations);
     const baselinePanel = node("details", "project-baseline-panel");
     baselinePanel.append(node("summary", "", "Compare later versions with one baseline"));
     const baselinePicker = node("label", "project-class-picker", "Baseline version");

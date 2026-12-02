@@ -259,6 +259,12 @@ Each project remembers its selected baseline across server restarts and new
 model uploads; the timeline marks that model as the saved reference.
 An expandable recurring-error list identifies samples that every saved version
 misclassified, including samples whose wrong prediction never changed.
+For tabular classification projects, expand **How did feature explanations
+change across versions?** and calculate the rankings on demand. Tree SHAP and
+LIME use bounded rows from the same saved dataset, and their feature ranks are
+saved in the project backup. Compare ranks within one method; unsupported
+models show an availability reason. Image and regression explanation histories
+are not yet covered by this project view.
 Earlier one-off uploads were not saved and need their original files
 to be added to a project. See [dashboard/README.md](dashboard/README.md) for
 the complete local workflow.

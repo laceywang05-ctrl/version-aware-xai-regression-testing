@@ -67,6 +67,36 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(len(self.store.list_projects()), 1)
         self.assertEqual(len(restored_store.list_projects()), 1)
 
+    def test_explanation_rankings_are_saved_and_restored(self):
+        baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        candidate = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Explanations", task="classification", dataset=self.dataset, manifest=self.manifest, model=("baseline.joblib", model_bytes(baseline)))
+        self.store.add_version(project["id"], ("tree.joblib", model_bytes(candidate)))
+        result = self.store.explanation_timeline(project["id"])
+        self.assertTrue(result["available"])
+        versions = result["project"]["versions"]
+        self.assertTrue(versions[1]["explanations"]["lime"]["available"])
+        self.assertEqual(versions[1]["explanations"]["lime"]["features"][0]["feature"], "x")
+        self.assertIn("explanations", ProjectStore(self.root).get_project(project["id"])["versions"][1])
+        restored = ProjectStore(self.root / "restored").import_project(self.store.export_project(project["id"]))
+        self.assertEqual(restored["versions"][1]["explanations"], versions[1]["explanations"])
+
+    def test_regression_explanation_timeline_reports_scope(self):
+        model = DummyRegressor().fit(self.features, self.labels)
+        manifest = json.dumps({"task": "regression", "label_column": "target", "id_column": "sample_id", "feature_columns": ["x"], "trusted_model_files": True}).encode()
+        project = self.store.create_project(name="Numeric", task="regression", dataset=self.dataset, manifest=manifest, model=("numeric.joblib", model_bytes(model)))
+        result = self.store.explanation_timeline(project["id"])
+        self.assertFalse(result["available"])
+        self.assertIn("tabular classification", result["reason"])
+
+    def test_image_shaped_project_does_not_run_tabular_explanations(self):
+        model = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        manifest = json.dumps({"task": "classification", "label_column": "target", "id_column": "sample_id", "feature_columns": ["x"], "image_shape": [1, 1], "trusted_model_files": True}).encode()
+        project = self.store.create_project(name="Image shaped", task="classification", dataset=self.dataset, manifest=manifest, model=("image.joblib", model_bytes(model)))
+        result = self.store.explanation_timeline(project["id"])
+        self.assertFalse(result["available"])
+        self.assertIn("Image explanations", result["reason"])
+
     def test_backup_rejects_changed_model_without_creating_project(self):
         baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
         project = self.store.create_project(name="Melissa", task="classification", dataset=self.dataset, manifest=self.manifest, model=("baseline.joblib", model_bytes(baseline)))
