@@ -377,6 +377,19 @@ def _handler_class(
                             offset=int(parameters.get("offset", [0])[0]),
                             limit=int(parameters.get("limit", [100])[0]),
                         )
+                    elif len(segments) == 4 and segments[3] == "review":
+                        parameters = parse_qs(parsed.query)
+                        result = project_store.review_cases(
+                            segments[2], category=parameters.get("category", [None])[0],
+                            class_label=parameters.get("class", [None])[0],
+                            offset=int(parameters.get("offset", [0])[0]),
+                            limit=int(parameters.get("limit", [50])[0]),
+                        )
+                    elif len(segments) == 4 and segments[3] == "sample":
+                        sample_id = parse_qs(parsed.query).get("sample_id", [None])[0]
+                        if sample_id is None:
+                            raise ValueError("Choose a sample ID to inspect.")
+                        result = project_store.sample_history(segments[2], sample_id)
                     elif len(segments) == 4 and segments[3] == "image":
                         sample_id = parse_qs(parsed.query).get("sample_id", [None])[0]
                         if sample_id is None:
@@ -400,7 +413,11 @@ def _handler_class(
                         self.wfile.write(payload)
                         return
                     elif len(segments) == 4 and segments[3] == "review.csv":
-                        payload = project_store.export_review_csv(segments[2])
+                        parameters = parse_qs(parsed.query)
+                        payload = project_store.export_review_csv(
+                            segments[2], category=parameters.get("category", [None])[0],
+                            class_label=parameters.get("class", [None])[0],
+                        )
                         self.send_response(200)
                         self.send_header("Content-Type", "text/csv; charset=utf-8")
                         self.send_header("Content-Disposition", f'attachment; filename="project-{segments[2][:8]}-review.csv"')

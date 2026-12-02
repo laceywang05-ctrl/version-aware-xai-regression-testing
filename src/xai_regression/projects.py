@@ -575,15 +575,49 @@ class ProjectStore:
             adjacent_changes.append(change)
         return {"project": metadata, "target_version": target, "comparisons": comparisons, "adjacent_changes": adjacent_changes, "class_trends": class_trends, "persistent_weak_classes": persistent_weak_classes, "persistent_failure_total": persistent_failure_total, "persistent_failures": persistent_failures, "review_queue": review_queue, "sample_change_total": len(sample_changes), "sample_changes": sample_changes[:100]}
 
-    def export_review_csv(self, project_id: str) -> bytes:
-        """Export every flagged sample from saved predictions, without loading model files."""
+    def _review_data(self, project_id: str, category: str | None = None, class_label: str | None = None) -> tuple[dict, dict, list[dict]]:
         metadata = self.get_project(project_id)
         if metadata["task"] != "classification" or len(metadata["versions"]) < 2:
-            raise ValueError("A classification project needs at least two versions for review export.")
+            raise ValueError("A classification project needs at least two versions for review cases.")
+        if category not in {None, "regressed", "relapsed", "persistent_wrong", "improved"}:
+            raise ValueError("Unknown review category.")
+        classes = {item["label"] for item in metadata["versions"][0]["class_metrics"]}
+        if class_label is not None and class_label not in classes:
+            raise ValueError("Unknown actual class filter.")
         directory = self._directory(project_id)
         records = [json.loads((directory / f"v{version['number']}_predictions.json").read_text(encoding="utf-8"))["rows"] for version in metadata["versions"]]
         baseline, target = int(metadata.get("baseline_version", 1)), len(records)
-        _, rows = _review_rows(records, baseline, target)
+        summary, rows = _review_rows(records, baseline, target)
+        if category is not None:
+            rows = [row for row in rows if row["category"] == category]
+        if class_label is not None:
+            rows = [row for row in rows if str(row["actual"]) == class_label]
+        return metadata, summary, rows
+
+    def review_cases(self, project_id: str, *, category: str | None = None,
+                     class_label: str | None = None, offset: int = 0, limit: int = 50) -> dict:
+        """Browse flagged classification cases without truncating the underlying result."""
+        if offset < 0 or not 1 <= limit <= 100:
+            raise ValueError("Sample offset must be non-negative and page size must be 1 to 100.")
+        metadata, summary, rows = self._review_data(project_id, category, class_label)
+        shown = [dict(row) for row in rows[offset:offset + limit]]
+        has_images = (self._directory(project_id) / "images.zip").is_file()
+        if has_images:
+            image_names = self._sample_image_names(project_id)
+            for row in shown:
+                row["has_image"] = row["sample_id"] in image_names
+        return {"project_id": project_id, "baseline_version": summary["baseline_version"],
+                "target_version": summary["target_version"], "counts": summary["counts"],
+                "available_classes": [item["label"] for item in summary["classes"]],
+                "category": category, "class_label": class_label, "has_images": has_images,
+                "total": len(rows), "offset": offset, "limit": limit,
+                "has_more": offset + len(shown) < len(rows), "cases": shown}
+
+    def export_review_csv(self, project_id: str, *, category: str | None = None,
+                          class_label: str | None = None) -> bytes:
+        """Export every matching case from saved predictions, without model files."""
+        _, summary, rows = self._review_data(project_id, category, class_label)
+        baseline, target = summary["baseline_version"], summary["target_version"]
         output = StringIO()
         writer = csv.writer(output)
         writer.writerow(["category", "sample_id", "actual", "baseline_version", "baseline_prediction", "latest_version", "latest_prediction", "earlier_correct_versions"])
@@ -595,6 +629,39 @@ class ProjectStore:
                              safe(row["baseline_prediction"]), target, safe(row["latest_prediction"]),
                              ";".join(map(str, row["earlier_correct_versions"]))])
         return output.getvalue().encode("utf-8-sig")
+
+    def sample_history(self, project_id: str, sample_id: str) -> dict:
+        """Trace one labelled sample through every saved model version."""
+        metadata = self.get_project(project_id)
+        if not sample_id or len(sample_id) > 1024:
+            raise ValueError("Choose a valid sample ID.")
+        directory = self._directory(project_id)
+        history = []
+        actual = None
+        for version in metadata["versions"]:
+            rows = json.loads((directory / f"v{version['number']}_predictions.json").read_text(encoding="utf-8"))["rows"]
+            row = next((item for item in rows if item["sample_id"] == sample_id), None)
+            if row is None:
+                raise ValueError("Sample ID was not found in every saved version.")
+            if actual is not None and row["actual"] != actual:
+                raise ValueError("Saved version predictions are not aligned to the project dataset.")
+            actual = row["actual"]
+            point = {"version": version["number"], "filename": version["filename"], "prediction": row["prediction"]}
+            if metadata["task"] == "classification":
+                point["correct"] = row["prediction"] == actual
+                if history:
+                    previous = history[-1]["correct"]
+                    point["change"] = "improved" if not previous and point["correct"] else "regressed" if previous and not point["correct"] else "unchanged"
+            else:
+                point["absolute_error"] = abs(row["prediction"] - actual)
+                if history:
+                    delta = point["absolute_error"] - history[-1]["absolute_error"]
+                    point["error_change"] = delta
+            history.append(point)
+        has_image = (directory / "images.zip").is_file() and sample_id in self._sample_image_names(project_id)
+        return {"project_id": project_id, "task": metadata["task"], "sample_id": sample_id,
+                "actual": actual, "has_image": has_image, "baseline_version": metadata.get("baseline_version", 1),
+                "history": history}
 
     def compare_pair(
         self, project_id: str, against: int, target: int | None = None,

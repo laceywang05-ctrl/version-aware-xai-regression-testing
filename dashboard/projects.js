@@ -330,7 +330,45 @@
     else { selected = null; detail.hidden = true; }
   }
 
-  function renderReviewQueue(container, queue, project) {
+  async function loadSampleHistory(container, projectId, sampleId) {
+    const requestId = String((Number(container.dataset.requestId) || 0) + 1);
+    container.dataset.requestId = requestId;
+    container.replaceChildren(node("p", "table-note", "Loading sample history…"));
+    try {
+      const result = await request(`/api/projects/${projectId}/sample?${new URLSearchParams({ sample_id: sampleId })}`);
+      if (selected?.id !== projectId || container.dataset.requestId !== requestId) return;
+      container.replaceChildren(node("h4", "", `Sample ${result.sample_id} · actual ${result.actual}`));
+      if (result.has_image) {
+        const image = node("img", "project-history-image");
+        image.src = `/api/projects/${projectId}/image?${new URLSearchParams({ sample_id: sampleId })}`;
+        image.alt = `Sample ${sampleId}`;
+        container.append(image);
+      }
+      if (result.task === "regression" && result.history.length > 1) {
+        container.append(renderTrendLine(result.history.map((point) => ({ number: point.version, filename: point.filename })),
+          result.history.map((point) => point.absolute_error), { label: "Absolute error", unit: "", higherIsBetter: false }));
+      }
+      const table = node("table", "comparison-table");
+      const head = node("tr");
+      ["Version", "Model", "Prediction", result.task === "classification" ? "Correct?" : "Absolute error", "Change from previous"].forEach((label) => head.append(node("th", "", label)));
+      table.append(head);
+      result.history.forEach((point) => {
+        const row = node("tr");
+        const outcome = result.task === "classification" ? (point.correct ? "Correct" : "Wrong") : point.absolute_error.toFixed(4);
+        const change = result.task === "classification" ? (point.change || "—") : point.error_change === undefined ? "—" : `${point.error_change > 0 ? "+" : ""}${point.error_change.toFixed(4)}`;
+        row.append(node("td", "", `V${point.version}${point.version === Number(result.baseline_version) ? " · baseline" : ""}`),
+          node("td", "", point.filename), node("td", "", String(point.prediction)),
+          node("td", result.task === "classification" ? point.correct ? "project-gain" : "project-loss" : "", outcome),
+          node("td", point.change === "improved" || point.error_change < 0 ? "project-gain" : point.change === "regressed" || point.error_change > 0 ? "project-loss" : "", change));
+        table.append(row);
+      });
+      const scroll = node("div", "table-scroll");
+      scroll.append(table);
+      container.append(scroll);
+    } catch (error) { if (container.dataset.requestId === requestId) container.replaceChildren(node("p", "project-loss", error.message)); }
+  }
+
+  function renderReviewQueue(container, queue, project, inspectSample) {
     container.replaceChildren();
     if (!queue) {
       container.append(node("p", "table-note", "Add a later classification version to inspect review cases."));
@@ -365,26 +403,83 @@
       scroll.append(classTable);
       container.append(scroll);
     }
-    container.append(node("p", "table-note", `Showing up to 8 examples per review reason (${queue.examples.length} of ${queue.total} flagged samples). Download the CSV for every flagged row.`));
-    if (queue.examples.length) {
-      const table = node("table", "comparison-table");
-      const head = node("tr");
-      ["Review reason", "Sample", "Actual", `V${queue.baseline_version} prediction`, `V${queue.target_version} prediction`, "Earlier correct versions"].forEach((label) => head.append(node("th", "", label)));
-      table.append(head);
-      queue.examples.forEach((item) => {
-        const row = node("tr");
-        const reason = { regressed: "New error", relapsed: "Returned error", persistent_wrong: "Always wrong", improved: "Fixed error" }[item.category];
-        [reason, item.sample_id, item.actual, item.baseline_prediction, item.latest_prediction, item.earlier_correct_versions.map((number) => `V${number}`).join(", ") || "—"].forEach((value) => row.append(node("td", "", String(value))));
-        table.append(row);
-      });
-      const scroll = node("div", "table-scroll");
-      scroll.append(table);
-      container.append(scroll);
-    }
-    const download = node("a", "secondary-action", "Download all review cases (CSV)");
-    download.href = `/api/projects/${encodeURIComponent(project.id)}/review.csv`;
+    const controls = node("div", "project-sample-filters");
+    const categoryLabel = node("label", "", "Review reason");
+    const categorySelect = node("select");
+    [["", "All reasons"], ["regressed", "New error"], ["relapsed", "Returned error"], ["persistent_wrong", "Always wrong"], ["improved", "Fixed error"]].forEach(([value, label]) => {
+      const option = node("option", "", label); option.value = value; categorySelect.append(option);
+    });
+    categoryLabel.append(categorySelect);
+    const classLabel = node("label", "", "Actual class");
+    const classSelect = node("select");
+    const allClasses = node("option", "", "All classes"); allClasses.value = ""; classSelect.append(allClasses);
+    queue.classes.forEach((item) => { const option = node("option", "", item.label); option.value = item.label; classSelect.append(option); });
+    classLabel.append(classSelect);
+    controls.append(categoryLabel, classLabel);
+    container.append(controls);
+    const casesBody = node("div");
+    container.append(casesBody);
+    const download = node("a", "secondary-action project-review-download", "Download matching review cases (CSV)");
+    const updateDownload = () => {
+      const parameters = new URLSearchParams();
+      if (categorySelect.value) parameters.set("category", categorySelect.value);
+      if (classSelect.value) parameters.set("class", classSelect.value);
+      download.href = `/api/projects/${encodeURIComponent(project.id)}/review.csv${parameters.size ? `?${parameters}` : ""}`;
+    };
+    updateDownload();
     download.setAttribute("download", `project-${project.id.slice(0, 8)}-review.csv`);
     container.append(download);
+    const loadCases = async (offset = 0) => {
+      const requestId = String((Number(casesBody.dataset.requestId) || 0) + 1);
+      casesBody.dataset.requestId = requestId;
+      casesBody.replaceChildren(node("p", "table-note", "Loading review cases…"));
+      const parameters = new URLSearchParams({ offset: String(offset), limit: "50" });
+      if (categorySelect.value) parameters.set("category", categorySelect.value);
+      if (classSelect.value) parameters.set("class", classSelect.value);
+      try {
+        const result = await request(`/api/projects/${project.id}/review?${parameters}`);
+        if (selected?.id !== project.id || casesBody.dataset.requestId !== requestId) return;
+        casesBody.replaceChildren(node("p", "table-note", `Showing ${result.cases.length ? result.offset + 1 : 0}–${result.offset + result.cases.length} of ${result.total} matching cases.`));
+        if (!result.cases.length) return;
+        const table = node("table", "comparison-table");
+        const head = node("tr");
+        [...(result.has_images ? ["Image"] : []), "Review reason", "Sample", "Actual", `V${queue.baseline_version} prediction`, `V${queue.target_version} prediction`, "Earlier correct versions", "History"].forEach((label) => head.append(node("th", "", label)));
+        table.append(head);
+        result.cases.forEach((item) => {
+          const row = node("tr");
+          if (result.has_images) {
+            const cell = node("td");
+            if (item.has_image) {
+              const image = node("img", "project-sample-image");
+              image.src = `/api/projects/${project.id}/image?${new URLSearchParams({ sample_id: item.sample_id })}`;
+              image.alt = `Sample ${item.sample_id}`; image.loading = "lazy"; cell.append(image);
+            } else cell.textContent = "—";
+            row.append(cell);
+          }
+          const reason = { regressed: "New error", relapsed: "Returned error", persistent_wrong: "Always wrong", improved: "Fixed error" }[item.category];
+          [reason, item.sample_id, item.actual, item.baseline_prediction, item.latest_prediction, item.earlier_correct_versions.map((number) => `V${number}`).join(", ") || "—"].forEach((value) => row.append(node("td", "", String(value))));
+          const inspect = node("button", "secondary-action", "View history");
+          inspect.type = "button";
+          inspect.addEventListener("click", () => inspectSample(item.sample_id));
+          const actionCell = node("td"); actionCell.append(inspect); row.append(actionCell);
+          table.append(row);
+        });
+        const scroll = node("div", "table-scroll");
+        scroll.append(table);
+        casesBody.append(scroll);
+        if (result.offset > 0 || result.has_more) {
+          const pages = node("div", "project-sample-pages");
+          const previous = node("button", "secondary-action", "Previous 50"); previous.type = "button"; previous.disabled = result.offset === 0;
+          previous.addEventListener("click", () => loadCases(Math.max(0, result.offset - result.limit)));
+          const next = node("button", "secondary-action", "Next 50"); next.type = "button"; next.disabled = !result.has_more;
+          next.addEventListener("click", () => loadCases(result.offset + result.limit));
+          pages.append(previous, next); casesBody.append(pages);
+        }
+      } catch (error) { if (casesBody.dataset.requestId === requestId) casesBody.replaceChildren(node("p", "project-loss", error.message)); }
+    };
+    categorySelect.addEventListener("change", () => { updateDownload(); loadCases(); });
+    classSelect.addEventListener("change", () => { updateDownload(); loadCases(); });
+    loadCases();
   }
 
   function renderComparison(report) {
@@ -405,6 +500,28 @@
       ...report, project: selected?.id === project.id ? selected : report.project,
     }));
     comparison.append(downloadSummary);
+    const samplePanel = node("details", "project-baseline-panel project-sample-history");
+    samplePanel.append(node("summary", "", "Trace one sample through every version"));
+    const sampleForm = node("form", "project-sample-history-form");
+    const sampleInput = node("input");
+    sampleInput.type = "search";
+    sampleInput.required = true;
+    sampleInput.maxLength = 1024;
+    sampleInput.placeholder = "Enter a sample ID from the saved dataset";
+    sampleInput.setAttribute("aria-label", "Sample ID to trace");
+    const sampleSubmit = node("button", "secondary-action", "Show history");
+    sampleSubmit.type = "submit";
+    sampleForm.append(sampleInput, sampleSubmit);
+    const sampleHistoryBody = node("div", "project-sample-history-body");
+    const inspectSample = (sampleId) => {
+      sampleInput.value = sampleId;
+      samplePanel.open = true;
+      loadSampleHistory(sampleHistoryBody, project.id, sampleId);
+      samplePanel.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+    sampleForm.addEventListener("submit", (event) => { event.preventDefault(); inspectSample(sampleInput.value.trim()); });
+    samplePanel.append(node("p", "table-note", "Uses the saved predictions; no model is rerun. For image projects, the saved preview appears when available."), sampleForm, sampleHistoryBody);
+    comparison.append(samplePanel);
     const pairBox = node("div", "project-pair-results");
     pairBox.append(node("h4", "", `V${report.target_version} versus earlier versions`));
     const pairDetail = node("div", "project-pair-detail");
@@ -517,7 +634,7 @@
     const reviewBody = node("div", "");
     if (reviewPanel) {
       reviewPanel.append(node("summary", "", "Review cases across saved versions"), reviewBody);
-      renderReviewQueue(reviewBody, report.review_queue, project);
+      renderReviewQueue(reviewBody, report.review_queue, project, inspectSample);
       comparison.append(reviewPanel);
     }
     const stepwise = node("details", "project-baseline-panel project-stepwise-panel");
@@ -683,7 +800,7 @@
         if (reviewPanel) {
           try {
             const updatedReport = await request(`/api/projects/${project.id}/compare`);
-            renderReviewQueue(reviewBody, updatedReport.review_queue, updatedReport.project);
+            renderReviewQueue(reviewBody, updatedReport.review_queue, updatedReport.project, inspectSample);
           } catch (error) {
             reviewBody.replaceChildren(node("p", "project-loss", `Could not refresh review cases: ${error.message}`));
           }
@@ -765,7 +882,12 @@
     table.append(header);
     report.sample_changes.forEach((sample) => {
       const row = node("tr");
-      row.append(node("td", "", sample.sample_id), node("td", "", String(sample.actual)));
+      const sampleCell = node("td");
+      const sampleLink = node("button", "project-sample-link", sample.sample_id);
+      sampleLink.type = "button";
+      sampleLink.addEventListener("click", () => inspectSample(sample.sample_id));
+      sampleCell.append(sampleLink);
+      row.append(sampleCell, node("td", "", String(sample.actual)));
       sample.predictions.forEach((prediction, index) => row.append(node("td", sample.correct ? sample.correct[index] ? "project-gain" : "project-loss" : "", String(prediction))));
       table.append(row);
     });

@@ -71,7 +71,14 @@
 .project-review-tile strong { font-size:1.45rem; font-variant-numeric:tabular-nums; }
 .project-review-tile span { font-weight:800; }
 .project-review-tile small { color:var(--muted); line-height:1.35; }
-.project-review-panel .secondary-action { display:inline-block; margin-top:1rem; }
+.project-review-panel .project-review-download { display:inline-block; margin-top:1rem; }
+.project-review-panel .project-sample-filters { margin-top:1.2rem; }
+.project-review-panel .comparison-table button { white-space:nowrap; }
+.project-sample-history-form { display:flex; gap:.7rem; flex-wrap:wrap; margin:1rem 0; }
+.project-sample-history-form input { flex:1 1 18rem; min-width:0; padding:.6rem; border:1px solid #cddfe4; border-radius:.5rem; }
+.project-sample-history-body { margin-top:1rem; }
+.project-history-image { display:block; width:96px; height:96px; object-fit:contain; margin:.7rem 0; border:1px solid #d5e3e8; border-radius:.5rem; background:#fff; }
+.project-sample-link { padding:0; border:0; background:transparent; color:#176c89; font:inherit; text-decoration:underline; cursor:pointer; }
 @media(max-width:800px) { .project-review-tiles { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media(max-width:480px) { .project-review-tiles { grid-template-columns:1fr; } }
 .project-class-heatmap { margin-top:1.5rem; }
