@@ -952,6 +952,146 @@
     load();
   }
 
+  function renderPredictionConsensus(container, project, inspectSample) {
+    const classification = project.task === "classification";
+    const labels = classification
+      ? { unanimous_correct: "All versions correct", unanimous_wrong: "All versions same wrong answer",
+        plurality_correct: "Most common answer correct", plurality_wrong: "Most common answer wrong",
+        tied_vote: "Top answers tied" }
+      : { latest_new_high: "Latest prediction above all earlier versions",
+        latest_new_low: "Latest prediction below all earlier versions",
+        within_prior_range: "Latest prediction within earlier range" };
+    container.replaceChildren(node("p", "table-note", classification
+      ? "Count each saved version's prediction for the same sample. A unique most common answer is shown; a tied vote has no single answer. This describes agreement, not whether a model is reliable."
+      : "Compare each sample's numeric predictions across saved versions. A wide spread shows model disagreement in the target's units, not necessarily a large prediction error."));
+    const filters = node("div", "project-sample-filters");
+    const statusLabel = node("label", "", classification ? "Version votes" : "Latest prediction");
+    const statusSelect = node("select");
+    [["", "All outcomes"], ...Object.entries(labels)].forEach(([value, label]) => {
+      const option = node("option", "", label); option.value = value; statusSelect.append(option);
+    });
+    statusLabel.append(statusSelect); filters.append(statusLabel);
+    let classSelect;
+    let differsSelect;
+    if (classification) {
+      const classLabel = node("label", "", "Actual class");
+      classSelect = node("select");
+      const all = node("option", "", "All classes"); all.value = ""; classSelect.append(all);
+      project.versions[0].class_metrics.forEach((item) => {
+        const option = node("option", "", item.label); option.value = item.label; classSelect.append(option);
+      });
+      classLabel.append(classSelect); filters.append(classLabel);
+      const differsLabel = node("label", "", "Newest version");
+      differsSelect = node("select");
+      [["0", "All samples"], ["1", "Differs from most common answer"]].forEach(([value, label]) => {
+        const option = node("option", "", label); option.value = value; differsSelect.append(option);
+      });
+      differsLabel.append(differsSelect); filters.append(differsLabel);
+    }
+    container.append(filters);
+    const download = node("a", "secondary-action project-review-download", "Download matching samples (CSV)");
+    download.setAttribute("download", `project-${project.id.slice(0, 8)}-consensus.csv`);
+    const query = (offset) => {
+      const params = new URLSearchParams();
+      if (statusSelect.value) params.set("status", statusSelect.value);
+      if (classSelect?.value) params.set("class", classSelect.value);
+      if (differsSelect?.value === "1") params.set("latest_differs", "1");
+      if (offset !== undefined) { params.set("offset", String(offset)); params.set("limit", "50"); }
+      return params.toString();
+    };
+    const updateDownload = () => { const params = query(); download.href = `/api/projects/${encodeURIComponent(project.id)}/consensus.csv${params ? `?${params}` : ""}`; };
+    updateDownload(); container.append(download);
+    const summary = node("div", "project-consensus-summary");
+    const cases = node("div", "project-consensus-cases");
+    container.append(summary, cases);
+    const load = async (offset = 0) => {
+      const requestId = String((Number(cases.dataset.requestId) || 0) + 1);
+      cases.dataset.requestId = requestId;
+      cases.replaceChildren(node("p", "table-note", "Loading saved version votes…"));
+      try {
+        const result = await request(`/api/projects/${encodeURIComponent(project.id)}/consensus?${query(offset)}`);
+        if (selected?.id !== project.id || cases.dataset.requestId !== requestId) return;
+        summary.replaceChildren();
+        summary.append(node("h4", "", `All ${result.sample_count} saved samples`));
+        const tiles = node("div", "project-consensus-tiles");
+        Object.entries(labels).forEach(([key, label]) => {
+          const tile = node("div", `project-frontier-tile ${key === "unanimous_correct" ? "project-frontier-gain" : key === "unanimous_wrong" || key === "plurality_wrong" ? "project-frontier-loss" : ""}`);
+          tile.append(node("strong", "", String(result.counts[key])), node("span", "", label)); tiles.append(tile);
+        });
+        summary.append(tiles);
+        if (classification) {
+          summary.append(node("h4", "", "Version votes by actual class"));
+          const classTable = node("table", "comparison-table project-consensus-class-table");
+          const header = node("tr");
+          ["Actual class", "Samples", "All correct", "All same wrong answer", "Most common correct", "Most common wrong", "Tied"]
+            .forEach((value) => header.append(node("th", "", value)));
+          classTable.append(header);
+          result.classes.forEach((item) => {
+            const row = node("tr");
+            [item.label, item.samples, item.unanimous_correct, item.unanimous_wrong,
+              item.plurality_correct, item.plurality_wrong, item.tied_vote]
+              .forEach((value) => row.append(node("td", "", String(value))));
+            classTable.append(row);
+          });
+          const scroll = node("div", "table-scroll"); scroll.append(classTable); summary.append(scroll);
+        }
+        cases.replaceChildren(node("p", "table-note", `${result.total} matching samples · showing ${result.total ? result.offset + 1 : 0}–${result.offset + result.cases.length} of ${result.sample_count} saved samples. Most disputed samples appear first.`));
+        if (!result.total) { cases.append(node("p", "table-note", "No samples match these filters.")); return; }
+        const table = node("table", "comparison-table project-consensus-case-table");
+        const header = node("tr");
+        (classification
+          ? ["Image", "Sample", "Actual", "Latest", "Most common answer", "Support", "Distinct answers", "Correct versions", "Outcome", "History"]
+          : ["Image", "Sample", "Actual", "Latest", "Prediction range", "Prediction SD", "Prior median", "Latest − median", "Outcome", "History"])
+          .forEach((value) => header.append(node("th", "", value)));
+        table.append(header);
+        result.cases.forEach((item) => {
+          const row = node("tr");
+          const imageCell = node("td");
+          if (item.has_image) {
+            const image = node("img", "project-history-image");
+            image.src = `/api/projects/${encodeURIComponent(project.id)}/image?${new URLSearchParams({ sample_id: item.sample_id })}`;
+            image.alt = `Sample ${item.sample_id}`; image.loading = "lazy"; imageCell.append(image);
+          } else imageCell.textContent = "—";
+          row.append(imageCell);
+          const values = classification
+            ? [item.sample_id, item.actual, item.latest_prediction,
+              item.consensus_prediction === null ? "Tie" : item.consensus_prediction,
+              `${item.consensus_support}/${result.version_count} (${(item.support_rate * 100).toFixed(1)}%)`,
+              item.distinct_predictions, `${item.correct_versions}/${result.version_count}`, labels[item.status]]
+            : [item.sample_id, item.actual, item.latest_prediction, item.prediction_range.toFixed(3),
+              item.prediction_std.toFixed(3), item.prior_median.toFixed(3),
+              `${item.latest_minus_prior_median > 0 ? "+" : ""}${item.latest_minus_prior_median.toFixed(3)}`,
+              labels[item.status]];
+          values.forEach((value, index) => {
+            const cell = node("td", "", String(value));
+            if (classification && index === 4) {
+              const track = node("span", "project-consensus-support-track");
+              const fill = node("span", "project-consensus-support-fill");
+              fill.style.width = `${Math.max(0, Math.min(100, item.support_rate * 100))}%`;
+              track.append(fill); cell.append(track);
+            }
+            row.append(cell);
+          });
+          const action = node("td");
+          const button = node("button", "secondary-action", "View history"); button.type = "button";
+          button.addEventListener("click", () => inspectSample(item.sample_id));
+          action.append(button); row.append(action); table.append(row);
+        });
+        const scroll = node("div", "table-scroll"); scroll.append(table); cases.append(scroll);
+        if (result.offset > 0 || result.has_more) {
+          const pages = node("div", "project-sample-pages");
+          const previous = node("button", "secondary-action", "Previous 50"); previous.type = "button"; previous.disabled = result.offset === 0;
+          previous.addEventListener("click", () => load(Math.max(0, result.offset - result.limit)));
+          const next = node("button", "secondary-action", "Next 50"); next.type = "button"; next.disabled = !result.has_more;
+          next.addEventListener("click", () => load(result.offset + result.limit));
+          pages.append(previous, next); cases.append(pages);
+        }
+      } catch (error) { if (cases.dataset.requestId === requestId) cases.replaceChildren(node("p", "project-loss", error.message)); }
+    };
+    [statusSelect, classSelect, differsSelect].filter(Boolean).forEach((control) => control.addEventListener("change", () => { updateDownload(); load(); }));
+    load();
+  }
+
   function renderComparison(report) {
     const project = report.project;
     const versions = project.versions;
@@ -1013,6 +1153,16 @@
       }
     });
     comparison.append(frontierPanel);
+    const consensusPanel = node("details", "project-baseline-panel project-consensus-panel");
+    consensusPanel.append(node("summary", "", "Find samples where saved versions disagree"));
+    const consensusBody = node("div"); consensusPanel.append(consensusBody);
+    consensusPanel.addEventListener("toggle", () => {
+      if (consensusPanel.open && !consensusBody.dataset.loaded) {
+        consensusBody.dataset.loaded = "true";
+        renderPredictionConsensus(consensusBody, project, inspectSample);
+      }
+    });
+    comparison.append(consensusPanel);
     const pairBox = node("div", "project-pair-results");
     pairBox.append(node("h4", "", `V${report.target_version} versus earlier versions`));
     const pairDetail = node("div", "project-pair-detail");

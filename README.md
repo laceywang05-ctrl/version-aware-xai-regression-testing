@@ -35,6 +35,8 @@ When a model changes from version `v1` to `v2`, prediction accuracy may remain a
 - Image classification with Integrated Gradients and Grad-CAM
 - Uploaded collections of two to five classification or regression models
 - Sample-level prediction, confidence and explanation diagnostics
+- Saved project timelines with cross-version prediction consensus, sample-level
+  disagreement filters, and a CSV export of every version's prediction
 
 Integrated Gradients and Grad-CAM are now implemented for trusted PyTorch image
 models. MNIST Integrated Gradients uses a held-out benign-retraining threshold;

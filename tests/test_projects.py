@@ -291,6 +291,59 @@ class ProjectStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not aligned"):
             self.store.version_matrix(project["id"])
 
+    def test_prediction_consensus_classification_votes_filters_and_csv(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Consensus", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(dummy)))
+        self.store.add_version(project["id"], ("v3.joblib", model_bytes(tree)))
+        result = self.store.prediction_consensus(project["id"])
+        self.assertEqual(result["counts"]["unanimous_correct"], 4)
+        self.assertEqual(result["counts"]["plurality_wrong"], 4)
+        self.assertEqual(result["cases"][0]["consensus_prediction"], "0")
+        self.assertTrue(result["cases"][0]["latest_differs"])
+        self.assertEqual(result["cases"][0]["support_rate"], 2 / 3)
+        filtered = self.store.prediction_consensus(project["id"], status="plurality_wrong",
+            class_label="1", latest_differs=True, limit=2)
+        self.assertEqual((filtered["total"], len(filtered["cases"]), filtered["has_more"]), (4, 2, True))
+        export = self.store.export_prediction_consensus_csv(project["id"], status="plurality_wrong",
+            class_label="1", latest_differs=True).decode("utf-8-sig")
+        self.assertEqual(len(export.splitlines()), 5)
+        self.assertIn("v3_prediction", export.splitlines()[0])
+        self.store.add_version(project["id"], ("v4.joblib", model_bytes(tree)))
+        tied = self.store.prediction_consensus(project["id"], status="tied_vote")
+        self.assertEqual(tied["total"], 4)
+        self.assertIsNone(tied["cases"][0]["consensus_prediction"])
+        with self.assertRaisesRegex(ValueError, "Unknown prediction consensus status"):
+            self.store.prediction_consensus(project["id"], status="not-a-status")
+
+    def test_prediction_consensus_regression_spread_and_alignment(self):
+        frame = pd.DataFrame({"sample_id": ["=a", "b", "c"], "x": [1, 2, 3], "target": [0.0, 5.0, 10.0]})
+        manifest = json.dumps({"task": "regression", "label_column": "target", "id_column": "sample_id",
+                               "feature_columns": ["x"], "trusted_model_files": True}).encode()
+        def constant(value):
+            return DummyRegressor(strategy="constant", constant=value).fit(frame[["x"]], frame["target"])
+        project = self.store.create_project(name="Regression consensus", task="regression",
+            dataset=("data.csv", frame.to_csv(index=False).encode()), manifest=manifest,
+            model=("v1.joblib", model_bytes(constant(5))))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(constant(10))))
+        self.store.add_version(project["id"], ("v3.joblib", model_bytes(constant(0))))
+        result = self.store.prediction_consensus(project["id"], status="latest_new_low")
+        self.assertEqual(result["total"], 3)
+        self.assertEqual((result["cases"][0]["prediction_range"], result["cases"][0]["prior_median"]), (10.0, 7.5))
+        export = self.store.export_prediction_consensus_csv(project["id"]).decode("utf-8-sig")
+        self.assertEqual(len(export.splitlines()), 4)
+        self.assertIn("'=a", export)
+        with self.assertRaisesRegex(ValueError, "requires classification"):
+            self.store.prediction_consensus(project["id"], latest_differs=True)
+        saved = self.root / project["id"] / "v2_predictions.json"
+        data = json.loads(saved.read_text())
+        data["rows"][0]["sample_id"] = "changed"
+        saved.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "not aligned"):
+            self.store.prediction_consensus(project["id"])
+
     def test_review_rows_are_disjoint_and_aligned(self):
         records = [
             [{"sample_id": "=1+1", "actual": "A", "prediction": "A"}, {"sample_id": "b", "actual": "B", "prediction": "A"}],
@@ -360,6 +413,20 @@ class ProjectStoreTests(unittest.TestCase):
         handler.do_GET()
         handler.send_response.assert_called_once_with(200)
         self.assertEqual(len(handler.wfile.getvalue().decode("utf-8-sig").splitlines()), 5)
+
+        handler.path = f"/api/projects/{project['id']}/consensus?status=plurality_correct&limit=2"
+        handler.wfile = BytesIO()
+        handler.send_response.reset_mock()
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(200)
+        self.assertIn(b'"counts"', handler.wfile.getvalue())
+        handler.path = f"/api/projects/{project['id']}/consensus.csv"
+        handler.wfile = BytesIO()
+        handler.send_response.reset_mock()
+        handler.send_header.reset_mock()
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(200)
+        self.assertIn("v2_prediction", handler.wfile.getvalue().decode("utf-8-sig"))
         self.assertIn("text/csv; charset=utf-8", [call.args[1] for call in handler.send_header.call_args_list])
         handler.path = f"/api/projects/{project['id']}/matrix?start=1"
         handler.wfile = BytesIO()

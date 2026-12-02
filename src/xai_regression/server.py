@@ -409,6 +409,17 @@ def _handler_class(
                             segments[2], start=int(requested) if requested else None,
                             limit=int(parameters.get("limit", [20])[0]),
                         )
+                    elif len(segments) == 4 and segments[3] == "consensus":
+                        parameters = parse_qs(parsed.query)
+                        differs = parameters.get("latest_differs", ["0"])[0]
+                        if differs not in {"0", "1"}:
+                            raise ValueError("Latest-versus-consensus filter must be 0 or 1.")
+                        result = project_store.prediction_consensus(
+                            segments[2], status=parameters.get("status", [None])[0],
+                            class_label=parameters.get("class", [None])[0], latest_differs=differs == "1",
+                            offset=int(parameters.get("offset", [0])[0]),
+                            limit=int(parameters.get("limit", [50])[0]),
+                        )
                     elif len(segments) == 4 and segments[3] == "sample":
                         sample_id = parse_qs(parsed.query).get("sample_id", [None])[0]
                         if sample_id is None:
@@ -491,6 +502,23 @@ def _handler_class(
                         self.send_header("Content-Type", "text/csv; charset=utf-8")
                         suffix = "class-matrix" if class_matrix else "matrix"
                         self.send_header("Content-Disposition", f'attachment; filename="project-{segments[2][:8]}-{suffix}.csv"')
+                        self.send_header("Content-Length", str(len(payload)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(payload)
+                        return
+                    elif len(segments) == 4 and segments[3] == "consensus.csv":
+                        parameters = parse_qs(parsed.query)
+                        differs = parameters.get("latest_differs", ["0"])[0]
+                        if differs not in {"0", "1"}:
+                            raise ValueError("Latest-versus-consensus filter must be 0 or 1.")
+                        payload = project_store.export_prediction_consensus_csv(
+                            segments[2], status=parameters.get("status", [None])[0],
+                            class_label=parameters.get("class", [None])[0], latest_differs=differs == "1",
+                        )
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/csv; charset=utf-8")
+                        self.send_header("Content-Disposition", f'attachment; filename="project-{segments[2][:8]}-consensus.csv"')
                         self.send_header("Content-Length", str(len(payload)))
                         self.send_header("Cache-Control", "no-store")
                         self.end_headers()

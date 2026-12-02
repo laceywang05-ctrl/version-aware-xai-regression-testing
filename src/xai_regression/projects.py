@@ -6,6 +6,7 @@ import json
 import csv
 import re
 import threading
+from collections import Counter
 from io import BytesIO, StringIO
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -1042,6 +1043,132 @@ class ProjectStore:
             for item in version["class_metrics"]:
                 writer.writerow([version["number"], _safe_csv_cell(version["filename"]),
                                  _safe_csv_cell(item["label"]), item["count"], item["accuracy"]])
+        return output.getvalue().encode("utf-8-sig")
+
+    def _prediction_consensus_data(self, project_id: str) -> tuple[dict, list[dict], dict, list[dict]]:
+        """Summarize disagreement across all saved predictions without loading model files."""
+        metadata = self.get_project(project_id)
+        versions = metadata["versions"]
+        if len(versions) < 2:
+            raise ValueError("Add a second version to inspect prediction consensus.")
+        directory = self._directory(project_id)
+        records = [json.loads((directory / f"v{version['number']}_predictions.json").read_text(encoding="utf-8"))["rows"]
+                   for version in versions]
+        if any(len(rows) != metadata["sample_count"] for rows in records):
+            raise ValueError("Saved version predictions are not aligned to the project dataset.")
+        classification = metadata["task"] == "classification"
+        statuses = (["unanimous_correct", "unanimous_wrong", "plurality_correct", "plurality_wrong", "tied_vote"]
+                    if classification else ["latest_new_high", "latest_new_low", "within_prior_range"])
+        counts = dict.fromkeys(statuses, 0)
+        class_summary = {item["label"]: {"label": item["label"], "samples": 0, **dict.fromkeys(statuses, 0)}
+                         for item in versions[0]["class_metrics"]} if classification else {}
+        cases = []
+        for aligned in zip(*records, strict=True):
+            first = aligned[0]
+            if any(item["sample_id"] != first["sample_id"] or item["actual"] != first["actual"] for item in aligned):
+                raise ValueError("Saved version predictions are not aligned to the project dataset.")
+            actual = first["actual"]
+            predictions = [item["prediction"] for item in aligned]
+            case = {"sample_id": first["sample_id"], "actual": actual,
+                    "latest_prediction": predictions[-1], "predictions": predictions}
+            if classification:
+                votes = Counter(predictions)
+                highest = max(votes.values())
+                winners = [label for label, count in votes.items() if count == highest]
+                mode = winners[0] if len(winners) == 1 else None
+                if mode is None:
+                    status = "tied_vote"
+                elif highest == len(predictions):
+                    status = "unanimous_correct" if mode == actual else "unanimous_wrong"
+                else:
+                    status = "plurality_correct" if mode == actual else "plurality_wrong"
+                case.update({"status": status, "consensus_prediction": mode,
+                             "consensus_support": highest, "support_rate": highest / len(predictions),
+                             "distinct_predictions": len(votes),
+                             "latest_differs": mode is not None and predictions[-1] != mode,
+                             "correct_versions": sum(value == actual for value in predictions)})
+                class_summary[actual]["samples"] += 1
+                class_summary[actual][status] += 1
+            else:
+                prior = predictions[:-1]
+                latest = predictions[-1]
+                low, high = min(prior), max(prior)
+                prior_median = float(np.median(prior))
+                status = ("latest_new_high" if latest > high + 1e-12 else
+                          "latest_new_low" if latest < low - 1e-12 else "within_prior_range")
+                case.update({"status": status, "prediction_range": max(predictions) - min(predictions),
+                             "prior_median": prior_median, "latest_minus_prior_median": latest - prior_median,
+                             "prior_low": low, "prior_high": high,
+                             "prediction_std": float(np.std(predictions))})
+            counts[status] += 1
+            cases.append(case)
+        if classification:
+            cases.sort(key=lambda item: (-item["distinct_predictions"], item["support_rate"],
+                                         not item["latest_differs"], item["sample_id"]))
+        else:
+            cases.sort(key=lambda item: (-item["prediction_range"], item["sample_id"]))
+        return metadata, cases, counts, list(class_summary.values())
+
+    @staticmethod
+    def _select_prediction_consensus(metadata: dict, cases: list[dict], counts: dict, classes: list[dict],
+                                     status: str | None, class_label: str | None,
+                                     latest_differs: bool) -> list[dict]:
+        if status is not None and status not in counts:
+            raise ValueError("Unknown prediction consensus status.")
+        if class_label is not None and (metadata["task"] != "classification" or class_label not in {item["label"] for item in classes}):
+            raise ValueError("Unknown actual class filter.")
+        if latest_differs and metadata["task"] != "classification":
+            raise ValueError("Latest-versus-consensus filtering requires classification.")
+        return [item for item in cases if (status is None or item["status"] == status)
+                and (class_label is None or item["actual"] == class_label)
+                and (not latest_differs or item["latest_differs"])]
+
+    def prediction_consensus(self, project_id: str, *, status: str | None = None,
+                             class_label: str | None = None, latest_differs: bool = False,
+                             offset: int = 0, limit: int = 50) -> dict:
+        """Page samples ranked by disagreement across the whole version timeline."""
+        if offset < 0 or not 1 <= limit <= 100:
+            raise ValueError("Sample offset must be non-negative and page size must be 1 to 100.")
+        metadata, cases, counts, classes = self._prediction_consensus_data(project_id)
+        filtered = self._select_prediction_consensus(metadata, cases, counts, classes,
+                                                      status, class_label, latest_differs)
+        shown = [dict(item) for item in filtered[offset:offset + limit]]
+        directory = self._directory(project_id)
+        image_names = self._sample_image_names(project_id) if (directory / "images.zip").is_file() else {}
+        for item in shown:
+            item["has_image"] = item["sample_id"] in image_names
+        return {"project_id": project_id, "task": metadata["task"], "version_count": len(metadata["versions"]),
+                "sample_count": metadata["sample_count"], "counts": counts, "classes": classes,
+                "status": status, "class_label": class_label, "latest_differs": latest_differs,
+                "total": len(filtered), "offset": offset, "limit": limit,
+                "has_more": offset + len(shown) < len(filtered), "has_images": bool(image_names),
+                "cases": shown}
+
+    def export_prediction_consensus_csv(self, project_id: str, *, status: str | None = None,
+                                        class_label: str | None = None, latest_differs: bool = False) -> bytes:
+        """Export all matching consensus cases, including rows beyond the UI page."""
+        metadata, cases, counts, classes = self._prediction_consensus_data(project_id)
+        filtered = self._select_prediction_consensus(metadata, cases, counts, classes,
+                                                      status, class_label, latest_differs)
+        output = StringIO()
+        writer = csv.writer(output)
+        classification = metadata["task"] == "classification"
+        writer.writerow(["sample_id", "actual", "status", "latest_prediction"] +
+                        (["consensus_prediction", "consensus_support", "support_rate", "distinct_predictions",
+                          "correct_versions", "latest_differs"] if classification else
+                         ["prediction_range", "prediction_std", "prior_median", "latest_minus_prior_median"])
+                        + [f"v{number}_prediction" for number in range(1, len(metadata["versions"]) + 1)])
+        for item in filtered:
+            shared = [_safe_csv_cell(item["sample_id"]), _safe_csv_cell(item["actual"]), item["status"],
+                      _safe_csv_cell(item["latest_prediction"])]
+            if classification:
+                shared += [_safe_csv_cell(item["consensus_prediction"]) if item["consensus_prediction"] is not None else "",
+                           item["consensus_support"], item["support_rate"], item["distinct_predictions"],
+                           item["correct_versions"], item["latest_differs"]]
+            else:
+                shared += [item["prediction_range"], item["prediction_std"], item["prior_median"],
+                           item["latest_minus_prior_median"]]
+            writer.writerow(shared + [_safe_csv_cell(value) for value in item["predictions"]])
         return output.getvalue().encode("utf-8-sig")
 
     def compare_pair(
