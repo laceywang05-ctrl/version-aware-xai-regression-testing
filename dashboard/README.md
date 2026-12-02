@@ -72,6 +72,11 @@ Choose Tree SHAP or LIME to compare feature ranks across saved versions. The
 calculation is bounded to at most 50 rows for Tree SHAP and 8 deterministic
 rows for LIME; it runs only when requested and then stays in the project backup.
 Raw importance values from different methods should not be compared directly.
+The panel compares each version with the project's saved baseline using
+accuracy change, Spearman rank correlation across all features, and overlap
+between the top five nonzero features. Tied importances receive tied ranks.
+Constant rankings have no defined correlation and show a dash. These values
+are descriptive and are not an automatic explanation-regression decision.
 If a model does not support a method, the view shows why. Image-shaped inputs
 and regression projects are not yet supported in this explanation timeline.
 Expand **Step-by-step changes between versions** to compare each newly uploaded

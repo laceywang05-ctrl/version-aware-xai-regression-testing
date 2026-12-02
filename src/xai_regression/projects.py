@@ -13,6 +13,7 @@ from uuid import uuid4
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 import numpy as np
+from scipy.stats import spearmanr
 from sklearn.metrics import f1_score
 
 from xai_regression.provenance import artifact_fingerprint
@@ -102,6 +103,33 @@ def _score(task: str, model_file: tuple[str, bytes], features, labels, ids) -> d
     return {"metrics": metrics, "class_metrics": class_metrics, "predictions": rows}
 
 
+def _compare_explanation_rankings(reference: dict, candidate: dict) -> dict:
+    """Compare two global rankings from the same method on identical features."""
+    if not reference.get("available") or not candidate.get("available"):
+        return {"available": False, "reason": "This method is unavailable for one or both versions."}
+    first = {item["feature"]: float(item["importance"]) for item in reference["features"]}
+    second = {item["feature"]: float(item["importance"]) for item in candidate["features"]}
+    if first.keys() != second.keys() or not first:
+        return {"available": False, "reason": "The saved feature sets do not match."}
+    names = sorted(first)
+    values_first = np.array([first[name] for name in names])
+    values_second = np.array([second[name] for name in names])
+    if not np.isfinite(values_first).all() or not np.isfinite(values_second).all():
+        return {"available": False, "reason": "The saved feature importances are not finite."}
+    active_first = sorted((name for name in names if first[name] > 0), key=lambda name: (-first[name], name))[:5]
+    active_second = sorted((name for name in names if second[name] > 0), key=lambda name: (-second[name], name))[:5]
+    shared = len(set(active_first) & set(active_second))
+    overlap_total = max(len(active_first), len(active_second))
+    correlation = None
+    if len(names) >= 2 and np.ptp(values_first) > 0 and np.ptp(values_second) > 0:
+        value = float(spearmanr(values_first, values_second).statistic)
+        if np.isfinite(value):
+            correlation = value
+    return {"available": True, "rank_correlation": correlation,
+            "top_feature_overlap": shared if overlap_total else None,
+            "top_feature_total": overlap_total if overlap_total else None}
+
+
 class ProjectStore:
     """Store trusted local model files and evaluation snapshots outside the web root."""
 
@@ -171,8 +199,20 @@ class ProjectStore:
                 changed = True
             if changed:
                 self._write(directory / "project.json", metadata)
+            baseline = metadata["versions"][int(metadata.get("baseline_version", 1)) - 1]
+            comparisons = {}
+            for method in ("tree_shap", "lime"):
+                comparisons[method] = [
+                    {"version": version["number"],
+                     "accuracy_change": version["metrics"]["accuracy"] - baseline["metrics"]["accuracy"],
+                     **_compare_explanation_rankings(
+                         baseline["explanations"][method], version["explanations"][method]
+                     )}
+                    for version in metadata["versions"]
+                ]
             return {"project": metadata, "available": True,
                     "methods": ["tree_shap", "lime"],
+                    "baseline_version": baseline["number"], "comparisons": comparisons,
                     "note": "Rankings use the same saved dataset and feature order. Tree SHAP uses up to 50 rows; LIME uses up to 8 rows with deterministic sampling. Compare rankings within one method, not raw values across methods."}
 
     def export_project(self, project_id: str) -> bytes:

@@ -265,6 +265,9 @@ LIME use bounded rows from the same saved dataset, and their feature ranks are
 saved in the project backup. Compare ranks within one method; unsupported
 models show an availability reason. Image and regression explanation histories
 are not yet covered by this project view.
+The same panel reports each version's accuracy change, Spearman feature-rank
+correlation, and top-five nonzero feature overlap against the saved baseline.
+These describe explanation changes; no automatic drift threshold is applied.
 Earlier one-off uploads were not saved and need their original files
 to be added to a project. See [dashboard/README.md](dashboard/README.md) for
 the complete local workflow.
