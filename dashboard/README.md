@@ -95,11 +95,18 @@ another historical pair. Saving a different baseline updates this default.
 For classification projects, expand **Review cases across saved versions** to
 triage new errors against the saved baseline, errors that returned after an
 intermediate correct version, samples wrong in every version, and fixed errors.
-The panel also shows the classes with the most new or remaining errors and up
-to eight example rows per reason. **Download all review cases (CSV)** exports every flagged
-row from saved predictions, including the baseline/latest predictions and
+The panel also shows the classes with the most new or remaining errors. Filter
+the complete case list by review reason and actual class, then page through 50
+rows at a time. **Download matching review cases (CSV)** exports every row
+matching the current filters from saved predictions, including the baseline/latest predictions and
 which earlier versions were correct. No model files are included. These are
 descriptive counts on the fixed labelled dataset, not a significance test.
+Select **View history** on a review row, select a sample ID in the changed-samples
+table, or expand **Trace one sample through every version** and enter any saved
+sample ID. The view shows that sample's
+prediction and correctness (or absolute error for regression) for every saved
+version. Image projects show their saved preview if one exists. This reads
+prediction snapshots and does not rerun the uploaded models.
 Use **Inspect Vn** beside any earlier version to see that specific pair's
 class accuracy changes and changed predictions (or absolute-error changes for
 regression). To inspect two historical versions, choose the earlier and later

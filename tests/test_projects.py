@@ -74,6 +74,43 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(len(csv_text.splitlines()), 5)
         self.assertIn("regressed,case-4,1,2,1,3,0,2", csv_text)
 
+    def test_review_browser_filters_pages_and_exports_all_matching_cases(self):
+        frame = pd.DataFrame({"sample_id": [f"case-{i}" for i in range(240)],
+                              "x": [0] * 120 + [1] * 120, "target": [0] * 120 + [1] * 120})
+        features = frame[["x"]]
+        tree = DecisionTreeClassifier(random_state=1).fit(features, frame["target"])
+        dummy = DummyClassifier(strategy="most_frequent").fit(features, frame["target"])
+        project = self.store.create_project(name="Review pages", task="classification",
+            dataset=("samples.csv", frame.to_csv(index=False).encode()), manifest=self.manifest,
+            model=("tree.joblib", model_bytes(tree)))
+        self.store.add_version(project["id"], ("dummy.joblib", model_bytes(dummy)))
+        first = self.store.review_cases(project["id"], category="regressed", class_label="1")
+        self.assertEqual((first["total"], len(first["cases"]), first["has_more"]), (120, 50, True))
+        self.assertEqual(first["cases"][0]["sample_id"], "case-120")
+        last = self.store.review_cases(project["id"], category="regressed", class_label="1", offset=100)
+        self.assertEqual((len(last["cases"]), last["has_more"]), (20, False))
+        self.assertEqual(len(self.store.export_review_csv(project["id"], category="regressed", class_label="1").decode("utf-8-sig").splitlines()), 121)
+        self.assertEqual(self.store.review_cases(project["id"], category="improved")["total"], 0)
+        with self.assertRaisesRegex(ValueError, "Unknown review category"):
+            self.store.review_cases(project["id"], category="missing")
+        with self.assertRaisesRegex(ValueError, "Unknown actual class"):
+            self.store.review_cases(project["id"], class_label="missing")
+
+    def test_sample_history_tracks_classification_and_baseline(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Trace", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(tree)))
+        self.store.add_version(project["id"], ("v3.joblib", model_bytes(dummy)))
+        self.store.set_baseline(project["id"], 2)
+        trace = ProjectStore(self.root).sample_history(project["id"], "case-4")
+        self.assertEqual(trace["baseline_version"], 2)
+        self.assertEqual([point["correct"] for point in trace["history"]], [False, True, False])
+        self.assertEqual([point.get("change") for point in trace["history"]], [None, "improved", "regressed"])
+        with self.assertRaisesRegex(ValueError, "not found"):
+            self.store.sample_history(project["id"], "missing")
+
     def test_review_rows_are_disjoint_and_aligned(self):
         records = [
             [{"sample_id": "=1+1", "actual": "A", "prediction": "A"}, {"sample_id": "b", "actual": "B", "prediction": "A"}],
@@ -112,6 +149,31 @@ class ProjectStoreTests(unittest.TestCase):
         handler.send_response.assert_called_once_with(200)
         self.assertIn(b"improved,case-4", handler.wfile.getvalue())
         self.assertIn("text/csv; charset=utf-8", [call.args[1] for call in handler.send_header.call_args_list])
+
+    def test_review_and_sample_history_routes(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Routes", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(tree)))
+        handler_type = _handler_class(self.root / "unused.json", [], None, None, self.store)
+
+        def get(path):
+            handler = handler_type.__new__(handler_type)
+            handler.path = path
+            handler.wfile = BytesIO()
+            handler.send_response = MagicMock()
+            handler.send_header = MagicMock()
+            handler.end_headers = MagicMock()
+            handler.do_GET()
+            handler.send_response.assert_called_once_with(200)
+            return json.loads(handler.wfile.getvalue())
+
+        review = get(f"/api/projects/{project['id']}/review?category=improved&class=1&limit=2&offset=2")
+        self.assertEqual([item["sample_id"] for item in review["cases"]], ["case-6", "case-7"])
+        self.assertEqual(review["total"], 4)
+        trace = get(f"/api/projects/{project['id']}/sample?sample_id=case-4")
+        self.assertEqual([point["correct"] for point in trace["history"]], [False, True])
 
     def test_backup_restores_complete_timeline_without_replacing_original(self):
         baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
@@ -303,6 +365,8 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertTrue(detail["has_images"])
         sample_id = detail["sample_changes"][0]["sample_id"]
         self.assertEqual(reopened.get_sample_image(project["id"], sample_id), ("image/png", image))
+        self.assertTrue(reopened.review_cases(project["id"], category="improved")["cases"][0]["has_image"])
+        self.assertTrue(reopened.sample_history(project["id"], sample_id)["has_image"])
         with self.assertRaisesRegex(ValueError, "Sample not found"):
             reopened.get_sample_image(project["id"], "unknown")
         partial_frame = frame.copy()
@@ -430,6 +494,10 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(detail["sample_change_total"], 3)
         self.assertEqual(detail["sample_changes"][0]["sample_id"], "a")
         self.assertEqual(detail["sample_changes"][0]["error_change"], 1.0)
+        trace = ProjectStore(self.root).sample_history(project["id"], "a")
+        self.assertEqual([point["prediction"] for point in trace["history"]], [3.0, 4.0])
+        self.assertEqual([point["absolute_error"] for point in trace["history"]], [1.0, 2.0])
+        self.assertEqual(trace["history"][1]["error_change"], 1.0)
         self.assertEqual(self.store.compare_pair(project["id"], 1, status="improved")["sample_change_total"], 1)
         self.assertEqual(self.store.compare_pair(project["id"], 1, status="worsened")["sample_change_total"], 2)
         with self.assertRaisesRegex(ValueError, "only available for classification"):
