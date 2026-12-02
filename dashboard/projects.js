@@ -131,6 +131,34 @@
       const baseline = versions.find((version) => version.number === Number(result.project.baseline_version)) || versions[0];
       const baselineFeatures = baseline.explanations[method]?.available ? baseline.explanations[method].features : [];
       const latestFeatures = versions.at(-1).explanations[method]?.available ? versions.at(-1).explanations[method].features : [];
+      const summary = node("section", "project-explanation-summary");
+      summary.append(node("h4", "", `Compared with saved baseline V${result.baseline_version}`));
+      summary.append(node("p", "table-note", "Spearman correlation compares all feature ranks within the selected method: 1 means identical ordering, 0 means no rank association, and −1 means reversed ordering. Tied importances share ranks. Top-feature overlap counts shared nonzero features among each model's top five. These are descriptive comparisons, not a calibrated regression verdict."));
+      const summaryTable = node("table", "comparison-table");
+      const summaryHead = node("tr");
+      ["Version", "Accuracy change", "Rank correlation", "Top features shared"].forEach((label) => summaryHead.append(node("th", "", label)));
+      summaryTable.append(summaryHead);
+      (result.comparisons?.[method] || []).forEach((entry) => {
+        const row = node("tr");
+        const version = versions.find((item) => item.number === entry.version);
+        const delta = entry.accuracy_change * 100;
+        row.append(node("td", "", `V${entry.version} · ${version.filename}`));
+        row.append(node("td", delta > 0 ? "project-gain" : delta < 0 ? "project-loss" : "", `${delta > 0 ? "+" : ""}${delta.toFixed(1)} pp`));
+        const correlation = entry.rank_correlation === null || entry.rank_correlation === undefined ? "—" : entry.rank_correlation.toFixed(2);
+        const overlap = entry.top_feature_overlap === null || entry.top_feature_overlap === undefined ? "—" : `${entry.top_feature_overlap}/${entry.top_feature_total}`;
+        const correlationCell = node("td", "", correlation);
+        const overlapCell = node("td", "", overlap);
+        if (!entry.available) {
+          correlationCell.title = entry.reason;
+          overlapCell.title = entry.reason;
+        }
+        row.append(correlationCell, overlapCell);
+        summaryTable.append(row);
+      });
+      const summaryScroll = node("div", "table-scroll");
+      summaryScroll.append(summaryTable);
+      summary.append(summaryScroll);
+      body.append(summary);
       const featured = [...new Set([...baselineFeatures.slice(0, 5), ...latestFeatures.slice(0, 5)].map((item) => item.feature))];
       if (!featured.length) featured.push(...available[0].explanations[method].features.slice(0, 5).map((item) => item.feature));
       const table = node("table", "comparison-table");

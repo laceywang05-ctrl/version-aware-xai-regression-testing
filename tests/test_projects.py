@@ -11,7 +11,7 @@ import pandas as pd
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.tree import DecisionTreeClassifier
 
-from xai_regression.projects import ProjectStore
+from xai_regression.projects import ProjectStore, _compare_explanation_rankings
 
 
 def model_bytes(model):
@@ -80,6 +80,29 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertIn("explanations", ProjectStore(self.root).get_project(project["id"])["versions"][1])
         restored = ProjectStore(self.root / "restored").import_project(self.store.export_project(project["id"]))
         self.assertEqual(restored["versions"][1]["explanations"], versions[1]["explanations"])
+        self.assertEqual(result["baseline_version"], 1)
+        self.assertEqual(result["comparisons"]["lime"][1]["accuracy_change"], 0.5)
+        self.assertIsNone(result["comparisons"]["lime"][1]["rank_correlation"])
+        self.store.add_version(project["id"], ("v3.joblib", model_bytes(baseline)))
+        self.store.set_baseline(project["id"], 2)
+        updated = self.store.explanation_timeline(project["id"])
+        self.assertEqual(updated["baseline_version"], 2)
+        self.assertEqual(updated["comparisons"]["lime"][0]["accuracy_change"], -0.5)
+
+    def test_explanation_similarity_handles_reversed_and_tied_rankings(self):
+        def summary(values):
+            return {"available": True, "features": [
+                {"feature": f"f{index}", "importance": value}
+                for index, value in enumerate(values)
+            ]}
+        reversed_ranks = _compare_explanation_rankings(summary([6, 5, 4, 3, 2, 1]), summary([1, 2, 3, 4, 5, 6]))
+        self.assertAlmostEqual(reversed_ranks["rank_correlation"], -1.0)
+        self.assertEqual((reversed_ranks["top_feature_overlap"], reversed_ranks["top_feature_total"]), (4, 5))
+        tied = _compare_explanation_rankings(summary([1, 1, 0]), summary([1, 1, 0]))
+        self.assertAlmostEqual(tied["rank_correlation"], 1.0)
+        self.assertEqual(tied["top_feature_overlap"], 2)
+        self.assertIsNone(_compare_explanation_rankings(summary([0, 0, 0]), summary([1, 2, 3]))["rank_correlation"])
+        self.assertFalse(_compare_explanation_rankings(summary([1, 2]), summary([1]))["available"])
 
     def test_regression_explanation_timeline_reports_scope(self):
         model = DummyRegressor().fit(self.features, self.labels)
