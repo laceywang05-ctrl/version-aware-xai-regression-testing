@@ -390,6 +390,14 @@ def _handler_class(
                         if sample_id is None:
                             raise ValueError("Choose a sample ID to inspect.")
                         result = project_store.sample_history(segments[2], sample_id)
+                    elif len(segments) == 4 and segments[3] == "cohorts":
+                        parameters = parse_qs(parsed.query)
+                        result = project_store.cohort_insights(
+                            segments[2], class_label=parameters.get("class", [None])[0],
+                            status=parameters.get("status", [None])[0],
+                            offset=int(parameters.get("offset", [0])[0]),
+                            limit=int(parameters.get("limit", [50])[0]),
+                        )
                     elif len(segments) == 4 and segments[3] == "image":
                         sample_id = parse_qs(parsed.query).get("sample_id", [None])[0]
                         if sample_id is None:

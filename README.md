@@ -259,6 +259,11 @@ Each project remembers its selected baseline across server restarts and new
 model uploads; the timeline marks that model as the saved reference.
 An expandable recurring-error list identifies samples that every saved version
 misclassified, including samples whose wrong prediction never changed.
+The cross-version cohort view shows where the latest classification model
+falls behind the best saved version for each class and which samples lost an
+earlier correct prediction. For regression, it identifies samples where the
+latest absolute error exceeds that sample's best saved error. Both views link
+to individual saved prediction histories and support filtered, paged review.
 For tabular classification projects, expand **How did feature explanations
 change across versions?** and calculate the rankings on demand. Tree SHAP and
 LIME use bounded rows from the same saved dataset, and their feature ranks are

@@ -107,6 +107,16 @@ sample ID. The view shows that sample's
 prediction and correctness (or absolute error for regression) for every saved
 version. Image projects show their saved preview if one exists. This reads
 prediction snapshots and does not rerun the uploaded models.
+Expand **Find where the latest version trails its history** for a project-wide
+view across all saved versions. Classification projects show each class's best
+saved accuracy, latest accuracy and the gap, plus samples that were never
+correct, were previously correct but are now wrong, or are correct in the
+latest version. Regression projects show how many samples have higher absolute
+error in the latest version than their own best saved version, and the mean
+per-sample gap. This per-sample best can come from different models, so it is
+only a diagnostic. Filter the cases, browse 50 at a time, and open any row's
+saved prediction history. The counts use the fixed labelled dataset and do
+not rerun models or establish statistical significance.
 Use **Inspect Vn** beside any earlier version to see that specific pair's
 class accuracy changes and changed predictions (or absolute-error changes for
 regression). To inspect two historical versions, choose the earlier and later

@@ -368,6 +368,116 @@
     } catch (error) { if (container.dataset.requestId === requestId) container.replaceChildren(node("p", "project-loss", error.message)); }
   }
 
+  function renderCohortInsights(container, project, inspectSample) {
+    container.replaceChildren();
+    const classification = project.task === "classification";
+    container.append(node("p", "table-note", classification
+      ? "Each case uses the same saved labelled sample across every version. Class gaps compare the latest model with the best saved version for that class."
+      : "Each sample is compared with its own lowest absolute error across saved versions. Different samples may have different best versions; this is a diagnostic, not a deployable model score."));
+    const filters = node("div", "project-sample-filters");
+    const statusLabel = node("label", "", classification ? "Outcome across versions" : "Latest versus sample best");
+    const statusSelect = node("select");
+    (classification
+      ? [["", "All samples"], ["never_correct", "Never correct"], ["lost_prior_success", "Previously correct, now wrong"], ["latest_correct", "Latest correct"]]
+      : [["", "All samples"], ["behind_sample_best", "Latest behind its best"], ["latest_sample_best", "Latest is best"]]
+    ).forEach(([value, label]) => { const option = node("option", "", label); option.value = value; statusSelect.append(option); });
+    statusLabel.append(statusSelect);
+    filters.append(statusLabel);
+    let classSelect;
+    if (classification) {
+      const classLabel = node("label", "", "Actual class");
+      classSelect = node("select");
+      const all = node("option", "", "All classes"); all.value = ""; classSelect.append(all);
+      for (const versionClass of project.versions[0].class_metrics) {
+        const option = node("option", "", versionClass.label);
+        option.value = versionClass.label;
+        classSelect.append(option);
+      }
+      classLabel.append(classSelect);
+      filters.append(classLabel);
+    }
+    container.append(filters);
+    const summary = node("div", "project-cohort-summary");
+    const cases = node("div");
+    container.append(summary, cases);
+    const load = async (offset = 0) => {
+      const requestId = String((Number(cases.dataset.requestId) || 0) + 1);
+      cases.dataset.requestId = requestId;
+      cases.replaceChildren(node("p", "table-note", "Loading cross-version outcomes…"));
+      const parameters = new URLSearchParams({ offset: String(offset), limit: "50" });
+      if (statusSelect.value) parameters.set("status", statusSelect.value);
+      if (classSelect?.value) parameters.set("class", classSelect.value);
+      try {
+        const result = await request(`/api/projects/${project.id}/cohorts?${parameters}`);
+        if (selected?.id !== project.id || cases.dataset.requestId !== requestId) return;
+        summary.replaceChildren();
+        if (classification) {
+          const cards = node("div", "project-review-tiles");
+          [["Never correct", result.counts.never_correct], ["Lost prior success", result.counts.lost_prior_success], ["Latest correct", result.counts.latest_correct]].forEach(([label, value]) => {
+            const card = node("div", "project-review-tile"); card.append(node("strong", "", String(value)), node("span", "", label)); cards.append(card);
+          });
+          summary.append(cards, node("p", "table-note", "Counts above cover the full fixed dataset; filters below change only the case list."));
+          const classTable = node("table", "comparison-table");
+          const head = node("tr");
+          ["Actual class", "Samples", "Best version", "Best accuracy", "Latest accuracy", "Gap", "Never correct", "Lost prior success"].forEach((label) => head.append(node("th", "", label)));
+          classTable.append(head);
+          result.classes.forEach((item) => {
+            const row = node("tr");
+            const button = node("button", "project-sample-link", item.label); button.type = "button";
+            button.addEventListener("click", () => { classSelect.value = item.label; load(); });
+            const cell = node("td"); cell.append(button); row.append(cell);
+            [item.count, `V${item.best_version}`, `${(item.best_accuracy * 100).toFixed(1)}%`, `${(item.latest_accuracy * 100).toFixed(1)}%`, `${(item.gap_to_best * 100).toFixed(1)} pp`, item.never_correct, item.lost_prior_success].forEach((value) => row.append(node("td", "", String(value))));
+            classTable.append(row);
+          });
+          const scroll = node("div", "table-scroll"); scroll.append(classTable); summary.append(scroll);
+        } else {
+          summary.append(node("p", "table-note", `${result.counts.behind_sample_best} of ${result.sample_count} samples have higher absolute error in the latest version than in their own best saved version. Mean per-sample gap: ${result.mean_gap_to_sample_best.toFixed(3)}. This is descriptive and does not compare against one single deployable model.`));
+        }
+        cases.replaceChildren(node("p", "table-note", `Showing ${result.cases.length ? result.offset + 1 : 0}–${result.offset + result.cases.length} of ${result.total} matching samples.`));
+        if (!result.cases.length) return;
+        const table = node("table", "comparison-table");
+        const head = node("tr");
+        [...(result.has_images ? ["Image"] : []), "Sample", "Actual", "Latest prediction",
+          ...(classification ? ["Outcome", "Correct versions"] : ["Best version", "Best absolute error", "Latest absolute error", "Gap"]), "History"].forEach((label) => head.append(node("th", "", label)));
+        table.append(head);
+        result.cases.forEach((item) => {
+          const row = node("tr");
+          if (result.has_images) {
+            const cell = node("td");
+            if (item.has_image) { const image = node("img", "project-sample-image"); image.src = `/api/projects/${project.id}/image?${new URLSearchParams({ sample_id: item.sample_id })}`; image.alt = `Sample ${item.sample_id}`; image.loading = "lazy"; cell.append(image); }
+            else cell.textContent = "—";
+            row.append(cell);
+          }
+          [item.sample_id, item.actual, item.latest_prediction].forEach((value) => row.append(node("td", "", String(value))));
+          if (classification) {
+            const label = { never_correct: "Never correct", lost_prior_success: "Previously correct, now wrong", latest_correct: "Latest correct" }[item.status];
+            row.append(node("td", item.status === "latest_correct" ? "project-gain" : "project-loss", label),
+              node("td", "", item.correct_versions.map((number) => `V${number}`).join(", ") || "—"));
+          } else {
+            [item.best_version === result.latest_version ? `V${item.best_version} (latest)` : `V${item.best_version}`,
+              item.best_error.toFixed(3), item.latest_error.toFixed(3), item.gap_to_sample_best.toFixed(3)]
+              .forEach((value) => row.append(node("td", "", value)));
+          }
+          const action = node("button", "secondary-action", "View history"); action.type = "button";
+          action.addEventListener("click", () => inspectSample(item.sample_id));
+          const cell = node("td"); cell.append(action); row.append(cell); table.append(row);
+        });
+        const scroll = node("div", "table-scroll"); scroll.append(table); cases.append(scroll);
+        if (result.offset > 0 || result.has_more) {
+          const pages = node("div", "project-sample-pages");
+          const previous = node("button", "secondary-action", "Previous 50"); previous.type = "button"; previous.disabled = result.offset === 0;
+          previous.addEventListener("click", () => load(Math.max(0, result.offset - result.limit)));
+          const next = node("button", "secondary-action", "Next 50"); next.type = "button"; next.disabled = !result.has_more;
+          next.addEventListener("click", () => load(result.offset + result.limit));
+          pages.append(previous, next); cases.append(pages);
+        }
+      } catch (error) { if (cases.dataset.requestId === requestId) cases.replaceChildren(node("p", "project-loss", error.message)); }
+    };
+    statusSelect.addEventListener("change", () => load());
+    classSelect?.addEventListener("change", () => load());
+    load();
+  }
+
   function renderReviewQueue(container, queue, project, inspectSample) {
     container.replaceChildren();
     if (!queue) {
@@ -522,6 +632,14 @@
     sampleForm.addEventListener("submit", (event) => { event.preventDefault(); inspectSample(sampleInput.value.trim()); });
     samplePanel.append(node("p", "table-note", "Uses the saved predictions; no model is rerun. For image projects, the saved preview appears when available."), sampleForm, sampleHistoryBody);
     comparison.append(samplePanel);
+    const cohortPanel = node("details", "project-baseline-panel project-cohort-panel");
+    cohortPanel.append(node("summary", "", "Find where the latest version trails its history"));
+    const cohortBody = node("div");
+    cohortPanel.append(cohortBody);
+    cohortPanel.addEventListener("toggle", () => {
+      if (cohortPanel.open && !cohortBody.childElementCount) renderCohortInsights(cohortBody, project, inspectSample);
+    });
+    comparison.append(cohortPanel);
     const pairBox = node("div", "project-pair-results");
     pairBox.append(node("h4", "", `V${report.target_version} versus earlier versions`));
     const pairDetail = node("div", "project-pair-detail");
