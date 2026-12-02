@@ -330,6 +330,63 @@
     else { selected = null; detail.hidden = true; }
   }
 
+  function renderReviewQueue(container, queue, project) {
+    container.replaceChildren();
+    if (!queue) {
+      container.append(node("p", "table-note", "Add a later classification version to inspect review cases."));
+      return;
+    }
+    container.append(node("p", "table-note", `Saved baseline V${queue.baseline_version} → latest V${queue.target_version}; all counts use the same ${project.sample_count} labelled samples. This is a descriptive review queue.`));
+    const tiles = node("div", "project-review-tiles");
+    [
+      ["New errors", queue.counts.regressed, "Baseline correct, latest wrong", "project-loss"],
+      ["Returned errors", queue.counts.relapsed, "Wrong at baseline and latest, correct in between", "project-loss"],
+      ["Always wrong", queue.counts.persistent_wrong, "Every saved version wrong", "project-loss"],
+      ["Fixed errors", queue.counts.improved, "Baseline wrong, latest correct", "project-gain"],
+    ].forEach(([label, value, explanation, tone]) => {
+      const tile = node("div", "project-review-tile");
+      tile.append(node("strong", tone, String(value)), node("span", "", label), node("small", "", explanation));
+      tiles.append(tile);
+    });
+    container.append(tiles);
+    const classRows = queue.classes.filter((item) => item.regressed || item.latest_wrong).slice(0, 10);
+    if (classRows.length) {
+      container.append(node("h5", "", "Classes to check first"));
+      const classTable = node("table", "comparison-table");
+      const head = node("tr");
+      ["Actual class", "New errors", "Latest errors", "Fixed errors", "Samples"].forEach((label) => head.append(node("th", "", label)));
+      classTable.append(head);
+      classRows.forEach((item) => {
+        const row = node("tr");
+        [item.label, item.regressed, item.latest_wrong, item.improved, item.total].forEach((value) => row.append(node("td", "", String(value))));
+        classTable.append(row);
+      });
+      const scroll = node("div", "table-scroll");
+      scroll.append(classTable);
+      container.append(scroll);
+    }
+    container.append(node("p", "table-note", `Showing up to 8 examples per review reason (${queue.examples.length} of ${queue.total} flagged samples). Download the CSV for every flagged row.`));
+    if (queue.examples.length) {
+      const table = node("table", "comparison-table");
+      const head = node("tr");
+      ["Review reason", "Sample", "Actual", `V${queue.baseline_version} prediction`, `V${queue.target_version} prediction`, "Earlier correct versions"].forEach((label) => head.append(node("th", "", label)));
+      table.append(head);
+      queue.examples.forEach((item) => {
+        const row = node("tr");
+        const reason = { regressed: "New error", relapsed: "Returned error", persistent_wrong: "Always wrong", improved: "Fixed error" }[item.category];
+        [reason, item.sample_id, item.actual, item.baseline_prediction, item.latest_prediction, item.earlier_correct_versions.map((number) => `V${number}`).join(", ") || "—"].forEach((value) => row.append(node("td", "", String(value))));
+        table.append(row);
+      });
+      const scroll = node("div", "table-scroll");
+      scroll.append(table);
+      container.append(scroll);
+    }
+    const download = node("a", "secondary-action", "Download all review cases (CSV)");
+    download.href = `/api/projects/${encodeURIComponent(project.id)}/review.csv`;
+    download.setAttribute("download", `project-${project.id.slice(0, 8)}-review.csv`);
+    container.append(download);
+  }
+
   function renderComparison(report) {
     const project = report.project;
     const versions = project.versions;
@@ -456,6 +513,13 @@
     });
     pairBox.append(pairChart, pairDetail);
     comparison.append(pairBox);
+    const reviewPanel = project.task === "classification" ? node("details", "project-baseline-panel project-review-panel") : null;
+    const reviewBody = node("div", "");
+    if (reviewPanel) {
+      reviewPanel.append(node("summary", "", "Review cases across saved versions"), reviewBody);
+      renderReviewQueue(reviewBody, report.review_queue, project);
+      comparison.append(reviewPanel);
+    }
     const stepwise = node("details", "project-baseline-panel project-stepwise-panel");
     stepwise.append(node("summary", "", `Step-by-step changes between versions (${report.adjacent_changes.length})`));
     stepwise.append(node("p", "table-note", "Each row compares a saved version with the one uploaded immediately before it. Bars count samples on one shared scale; open a pair to inspect the exact cases."));
@@ -616,6 +680,14 @@
         pairDetail.replaceChildren();
         drawSavedBaselineSummary();
         drawBaseline();
+        if (reviewPanel) {
+          try {
+            const updatedReport = await request(`/api/projects/${project.id}/compare`);
+            renderReviewQueue(reviewBody, updatedReport.review_queue, updatedReport.project);
+          } catch (error) {
+            reviewBody.replaceChildren(node("p", "project-loss", `Could not refresh review cases: ${error.message}`));
+          }
+        }
       } catch (error) {
         baselineSelect.value = previous;
         baselineMessage.textContent = `Could not save baseline: ${error.message}`;
