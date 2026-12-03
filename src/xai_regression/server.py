@@ -381,6 +381,12 @@ def _handler_class(
             if route == PROJECTS_ROUTE:
                 self._send_json(200, {"projects": project_store.list_projects()})
                 return
+            if route == PROJECTS_ROUTE + "/overview":
+                try:
+                    self._send_json(200, {"projects": project_store.portfolio_overview()})
+                except (OSError, ValueError) as error:
+                    self._send_json(400, {"error": str(error)})
+                return
             segments = route.strip("/").split("/")
             if len(segments) >= 3 and segments[:2] == ["api", "projects"]:
                 try:
