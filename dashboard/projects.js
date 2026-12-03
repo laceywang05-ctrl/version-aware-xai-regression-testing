@@ -383,7 +383,12 @@
       const save = node("button", "secondary-action", "Save review"); save.type = "submit";
       const message = node("span", "table-note", result.review?.updated_at ? `Last saved ${result.review.updated_at}` : "Not reviewed yet");
       message.setAttribute("role", "status");
-      reviewForm.append(statusLabel, noteLabel, save, message);
+      const freshness = node("p", result.review?.freshness === "changed" ? "project-review-stale" : "table-note",
+        result.review?.freshness === "changed"
+          ? `Prediction changed since review at V${result.review.reviewed_version}: ${result.review.reviewed_prediction} → ${result.review.latest_prediction}. Recheck this sample before relying on the saved decision.`
+          : result.review?.freshness === "unknown" ? "Review version unknown; save again to start tracking changes."
+          : result.review ? `Reviewed at V${result.review.reviewed_version}; latest prediction is unchanged.` : "");
+      reviewForm.append(freshness, statusLabel, noteLabel, save, message);
       reviewForm.addEventListener("submit", async (event) => {
         event.preventDefault(); save.disabled = true; message.textContent = "Saving…";
         const form = new FormData(); form.append("sample_id", result.sample_id);
@@ -391,6 +396,8 @@
         try {
           const saved = await request(`/api/projects/${encodeURIComponent(projectId)}/sample-review`, { method: "POST", body: form });
           message.textContent = saved.review ? `Saved · ${saved.review.updated_at}` : "Review cleared";
+          freshness.textContent = saved.review ? `Reviewed at V${saved.review.reviewed_version}; latest prediction is unchanged.` : "";
+          freshness.className = "table-note";
         } catch (error) { message.textContent = error.message; }
         finally { save.disabled = false; }
       });
@@ -1123,7 +1130,7 @@
   }
 
   function renderSampleReviewWorkspace(container, project, inspectSample) {
-    container.replaceChildren(node("p", "table-note", "Save a status and note in a sample's history, then find it here. Reviews remain in this project across restarts and backups."));
+    container.replaceChildren(node("p", "table-note", "Save a status and note in a sample's history, then find it here. Changed predictions flag decisions that may need another look; saved reviews stay intact."));
     const filters = node("div", "project-sample-filters");
     const statusLabel = node("label", "", "Review status");
     const statusSelect = node("select");
@@ -1136,7 +1143,10 @@
     search.placeholder = "Search saved reviews"; searchLabel.append(search);
     const searchButton = node("button", "secondary-action", "Search"); searchButton.type = "button";
     const refresh = node("button", "secondary-action", "Refresh"); refresh.type = "button";
-    filters.append(statusLabel, searchLabel, searchButton, refresh);
+    const changedLabel = node("label", "project-review-changed-filter");
+    const changedOnly = node("input"); changedOnly.type = "checkbox";
+    changedLabel.append(changedOnly, node("span", "", "Prediction changed since review"));
+    filters.append(statusLabel, changedLabel, searchLabel, searchButton, refresh);
     const download = node("a", "secondary-action project-review-download", "Download matching reviews (CSV)");
     download.setAttribute("download", `project-${project.id.slice(0, 8)}-sample-reviews.csv`);
     const counts = node("div", "project-review-tiles");
@@ -1145,6 +1155,7 @@
     const parameters = (offset = 0) => {
       const query = new URLSearchParams({ offset: String(offset), limit: "50" });
       if (statusSelect.value) query.set("status", statusSelect.value);
+      if (changedOnly.checked) query.set("changed", "1");
       if (search.value.trim()) query.set("search", search.value.trim());
       return query;
     };
@@ -1159,14 +1170,14 @@
         const result = await request(`/api/projects/${encodeURIComponent(project.id)}/sample-reviews?${parameters(offset)}`);
         if (selected?.id !== project.id || rows.dataset.requestId !== requestId) return;
         counts.replaceChildren();
-        [["Needs review", result.counts.needs_review], ["Investigating", result.counts.investigating],
+        [["Changed since review", result.changed_count], ["Needs review", result.counts.needs_review], ["Investigating", result.counts.investigating],
           ["Resolved", result.counts.resolved], ["Accepted risk", result.counts.accepted_risk]]
           .forEach(([label, value]) => { const tile = node("div", "project-review-tile"); tile.append(node("strong", "", String(value)), node("span", "", label)); counts.append(tile); });
         rows.replaceChildren(node("p", "table-note", `Showing ${result.reviews.length ? offset + 1 : 0}–${offset + result.reviews.length} of ${result.total} saved reviews. ${result.counts.unreviewed} samples remain unreviewed.`));
         if (!result.reviews.length) { rows.append(node("p", "table-note", "No saved reviews match these filters.")); return; }
         const table = node("table", "comparison-table project-sample-review-table");
         const head = node("tr");
-        [...(result.has_images ? ["Image"] : []), "Sample", "Status", "Actual", "Latest prediction", "Note", "Updated", "History"]
+        [...(result.has_images ? ["Image"] : []), "Sample", "Status", "Actual", "Reviewed at", "Latest prediction", "Freshness", "Note", "Updated", "History"]
           .forEach((label) => head.append(node("th", "", label)));
         table.append(head);
         result.reviews.forEach((item) => {
@@ -1177,7 +1188,11 @@
             row.append(cell);
           }
           const statusText = { unreviewed: "Unreviewed", needs_review: "Needs review", investigating: "Investigating", resolved: "Resolved", accepted_risk: "Accepted risk" }[item.status];
-          [item.sample_id, statusText, item.actual, item.latest_prediction, item.note || "—", new Date(item.updated_at).toLocaleString()]
+          [item.sample_id, statusText, item.actual,
+            item.reviewed_version ? `V${item.reviewed_version}: ${item.reviewed_prediction}` : "Unknown",
+            `V${item.latest_version}: ${item.latest_prediction}`,
+            item.freshness === "changed" ? "Changed · recheck" : item.freshness === "unknown" ? "Unknown · save again" : "Unchanged",
+            item.note || "—", new Date(item.updated_at).toLocaleString()]
             .forEach((value) => row.append(node("td", "", String(value))));
           const button = node("button", "project-sample-link", "View history"); button.type = "button";
           button.addEventListener("click", () => inspectSample(item.sample_id));
@@ -1191,6 +1206,7 @@
       } catch (error) { if (rows.dataset.requestId === requestId) rows.replaceChildren(node("p", "project-loss", error.message)); }
     };
     statusSelect.addEventListener("change", () => load());
+    changedOnly.addEventListener("change", () => load());
     searchButton.addEventListener("click", () => load());
     search.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); load(); } });
     refresh.addEventListener("click", () => load());

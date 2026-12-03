@@ -436,9 +436,13 @@ def _handler_class(
                         )
                     elif len(segments) == 4 and segments[3] == "sample-reviews":
                         parameters = parse_qs(parsed.query)
+                        changed = parameters.get("changed", ["0"])[0]
+                        if changed not in {"0", "1"}:
+                            raise ValueError("Changed-since-review filter must be 0 or 1.")
                         result = project_store.sample_reviews(
                             segments[2], status=parameters.get("status", [None])[0],
                             search=parameters.get("search", [""])[0],
+                            changed=changed == "1",
                             offset=int(parameters.get("offset", [0])[0]),
                             limit=int(parameters.get("limit", [50])[0]),
                         )
@@ -548,9 +552,13 @@ def _handler_class(
                         return
                     elif len(segments) == 4 and segments[3] == "sample-reviews.csv":
                         parameters = parse_qs(parsed.query)
+                        changed = parameters.get("changed", ["0"])[0]
+                        if changed not in {"0", "1"}:
+                            raise ValueError("Changed-since-review filter must be 0 or 1.")
                         payload = project_store.export_sample_reviews_csv(
                             segments[2], status=parameters.get("status", [None])[0],
                             search=parameters.get("search", [""])[0],
+                            changed=changed == "1",
                         )
                         self.send_response(200)
                         self.send_header("Content-Type", "text/csv; charset=utf-8")
