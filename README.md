@@ -239,6 +239,25 @@ without rerunning models: fixed sample count, version count, saved baseline to
 latest accuracy or MAE change, a metric trend, and the latest version's human
 decision. Search or filter by task and decision, sort by recent update or number
 of versions, open a project's timeline, or download the visible overview as CSV.
+The status filter separates active projects, archived projects, and active
+projects needing attention. The attention count includes open sample reviews,
+missing or stale latest-version decisions, and unreadable review/decision files.
+Rename changes the display name only. Archive keeps all models, data, notes,
+decisions, and downloads intact but pauses new version uploads; Restore allows
+uploads again. The picker still includes archived projects for read-only review.
+The overview CSV includes status and open review counts for the visible cards.
+Open **Review latest candidates across projects** to build an on-demand review
+board from saved evidence. It shows each project's latest model against its
+chosen saved baseline, the latest change from the previous version, paired
+sample improvements and regressions, open or changed sample reviews, the weakest
+classification class, and the current human decision. Filter by attention,
+active/archived status, task, or name; export the visible rows as CSV. **Open
+candidate review** jumps directly to that project's detailed candidate panel.
+The board reads saved predictions and notes without loading model files or
+rerunning evaluations. It reports descriptive results on each project's own
+fixed labelled dataset; do not compare absolute scores across datasets or treat
+the board as an automatic approval. A damaged project's comparison is flagged
+on its own card so other projects remain visible.
 "Needs recheck" means the saved decision's evidence changed; a decision on an
 older version does not automatically approve the newest version. Classification
 accuracy changes are in percentage points, while negative MAE changes improve

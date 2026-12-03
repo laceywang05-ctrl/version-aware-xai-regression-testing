@@ -248,8 +248,27 @@ Use its search, task and decision filters, and sort controls to find a project;
 and **Download overview CSV** exports the currently visible cards. The overview
 does not load model files or score predictions again. Accuracy changes use
 percentage points; regression MAE changes use the dataset's target units.
+The **Status** filter also shows active, archived, or needs-attention projects.
+Attention is based on open sample review notes or a latest-version decision that
+is absent, stale, or not approved (for projects with at least two versions).
+Damaged review or decision files are shown as needing attention. Use **Rename**
+to change a display name, **Archive** to pause new version uploads while keeping
+the project's evidence, and **Restore** to resume uploads. Archived projects
+remain selectable and exportable, and their state is included in backups.
 Metrics from different projects are descriptive and should not be ranked against
 each other when their fixed evaluation datasets differ.
+
+Expand **Review latest candidates across projects** when you want a consolidated
+review queue. This panel loads on demand and reads already saved predictions,
+sample notes, and human decisions; it never runs uploaded models again. Each
+project card shows the latest version against its chosen baseline, its change
+from the immediately previous version, paired improved/regressed sample counts,
+open or changed reviews, and the weakest classification class when available.
+Filter the board, export its visible rows as CSV, or choose **Open candidate
+review** to open the selected project's detailed review panel. Results are
+descriptive within each project's fixed dataset, and the human decision is
+separate from the metric change. If saved comparison evidence is damaged, that
+project is flagged without hiding the other projects.
 
 The server also exposes an initial `POST /api/regression/compare` endpoint for
 two trusted `.joblib` regressors. It returns MAE, RMSE, R², paired improvement

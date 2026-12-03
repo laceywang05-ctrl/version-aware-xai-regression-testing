@@ -19,13 +19,25 @@
   const portfolioStats = document.querySelector("#project-portfolio-stats");
   const portfolioSearch = document.querySelector("#project-portfolio-search");
   const portfolioTask = document.querySelector("#project-portfolio-task");
+  const portfolioStatus = document.querySelector("#project-portfolio-status");
   const portfolioDecision = document.querySelector("#project-portfolio-decision");
   const portfolioSort = document.querySelector("#project-portfolio-sort");
   const portfolioExport = document.querySelector("#project-portfolio-export");
   const portfolioRefresh = document.querySelector("#project-portfolio-refresh");
+  const boardDetails = document.querySelector("#project-review-board");
+  const boardList = document.querySelector("#project-board-list");
+  const boardMessage = document.querySelector("#project-board-status-message");
+  const boardSearch = document.querySelector("#project-board-search");
+  const boardStatus = document.querySelector("#project-board-status");
+  const boardTask = document.querySelector("#project-board-task");
+  const boardRefresh = document.querySelector("#project-board-refresh");
+  const boardExport = document.querySelector("#project-board-export");
+  const archivedNote = document.querySelector("#project-archived-note");
   let selected = null;
   let portfolioProjects = [];
   let portfolioRequest = 0;
+  let boardProjects = null;
+  let boardRequest = 0;
   let historicalFiles = [];
   let newModelFiles = [];
   let decisionEvents = new AbortController();
@@ -92,20 +104,26 @@
     const query = portfolioSearch.value.trim().toLocaleLowerCase();
     const result = portfolioProjects.filter((project) =>
       (!query || [project.name, project.dataset, project.latest_filename].some((value) => value.toLocaleLowerCase().includes(query))) &&
+      (portfolioStatus.value === "all" || portfolioStatus.value === "archived" && project.archived ||
+        portfolioStatus.value === "active" && !project.archived ||
+        portfolioStatus.value === "attention" && project.needs_attention) &&
       (!portfolioTask.value || project.task === portfolioTask.value) &&
       (!portfolioDecision.value || portfolioDecisionKey(project) === portfolioDecision.value));
     if (portfolioSort.value === "name") result.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     else if (portfolioSort.value === "versions") result.sort((a, b) => b.version_count - a.version_count || b.latest_at.localeCompare(a.latest_at));
+    else if (portfolioSort.value === "attention") result.sort((a, b) => Number(b.needs_attention) - Number(a.needs_attention) || b.open_reviews - a.open_reviews || b.latest_at.localeCompare(a.latest_at));
     else result.sort((a, b) => (portfolioSort.value === "oldest" ? a.latest_at.localeCompare(b.latest_at) : b.latest_at.localeCompare(a.latest_at)) || a.id.localeCompare(b.id));
     return result;
   }
 
   function renderPortfolio() {
     const projects = visiblePortfolioProjects();
-    const needingAttention = portfolioProjects.filter((project) => ["stale", "needs_work", "none", "unavailable"].includes(portfolioDecisionKey(project))).length;
+    const needingAttention = portfolioProjects.filter((project) => project.needs_attention).length;
+    const archivedCount = portfolioProjects.filter((project) => project.archived).length;
+    const openReviews = portfolioProjects.filter((project) => !project.archived).reduce((total, project) => total + project.open_reviews, 0);
     portfolioStats.replaceChildren();
-    [[portfolioProjects.length, "Saved projects"], [portfolioProjects.reduce((sum, project) => sum + project.version_count, 0), "Saved versions"],
-      [needingAttention, "Latest versions needing review"]].forEach(([value, label]) => {
+    [[portfolioProjects.length - archivedCount, "Active projects"], [archivedCount, "Archived projects"],
+      [needingAttention, "Projects needing attention"], [openReviews, "Open sample reviews"]].forEach(([value, label]) => {
       const tile = node("div", "project-portfolio-stat");
       tile.append(node("strong", "", String(value)), node("span", "", label));
       portfolioStats.append(tile);
@@ -117,8 +135,9 @@
     }
     for (const project of projects) {
       const card = node("article", "project-portfolio-card");
+      if (project.archived) card.classList.add("project-portfolio-archived");
       const header = node("div", "project-portfolio-card-header");
-      header.append(node("strong", "", project.name), node("span", "project-portfolio-task", project.task));
+      header.append(node("strong", "", project.name), node("span", "project-portfolio-task", project.archived ? "Archived" : project.task));
       card.append(header);
       card.append(node("p", "project-portfolio-meta", `${project.dataset} · ${project.sample_count} fixed samples · ${project.version_count} saved versions`));
       const pair = node("p", "project-portfolio-pair");
@@ -135,6 +154,9 @@
       const decisionKey = portfolioDecisionKey(project);
       const decisionText = { none: "No decision for latest version", stale: "Decision needs recheck", approved: "Latest approved", needs_work: "Latest needs work", deferred: "Latest deferred", unavailable: "Decision file needs attention" }[decisionKey];
       card.append(node("span", `project-portfolio-decision project-portfolio-${decisionKey.replaceAll("_", "-")}`, decisionText));
+      if (project.open_reviews) card.append(node("span", "project-portfolio-alert", `${project.open_reviews} open sample review${project.open_reviews === 1 ? "" : "s"}`));
+      if (project.review_error) card.append(node("span", "project-portfolio-alert", "Sample review file needs attention"));
+      if (project.needs_attention && !project.open_reviews && !project.review_error) card.append(node("span", "project-portfolio-alert", "Latest version needs a decision"));
       card.append(node("p", "project-portfolio-meta", `Latest: ${project.latest_filename} · ${new Date(project.latest_at).toLocaleString()}`));
       const open = node("button", "secondary-action", "Open timeline →");
       open.type = "button";
@@ -145,7 +167,39 @@
           detail.scrollIntoView({ behavior: "smooth", block: "start" });
         } catch (error) { message.textContent = error.message; }
       });
-      card.append(open);
+      const actions = node("div", "project-portfolio-card-actions");
+      const rename = node("button", "secondary-action", "Rename");
+      rename.type = "button";
+      const renameForm = node("form", "project-portfolio-rename");
+      const renameInput = node("input"); renameInput.type = "text"; renameInput.maxLength = 100; renameInput.required = true;
+      renameInput.value = project.name; renameInput.setAttribute("aria-label", `New name for ${project.name}`);
+      const renameSave = node("button", "secondary-action", "Save name"); renameSave.type = "submit";
+      const renameCancel = node("button", "secondary-action", "Cancel"); renameCancel.type = "button";
+      renameCancel.addEventListener("click", () => { renameForm.hidden = true; renameInput.value = project.name; });
+      renameForm.append(renameInput, renameSave, renameCancel);
+      renameForm.hidden = true;
+      rename.addEventListener("click", () => { renameForm.hidden = !renameForm.hidden; if (!renameForm.hidden) renameInput.focus(); });
+      renameForm.addEventListener("submit", async (event) => {
+        event.preventDefault(); renameSave.disabled = true;
+        const form = new FormData(); form.append("name", renameInput.value);
+        try { await request(`/api/projects/${encodeURIComponent(project.id)}/rename`, { method: "POST", body: form });
+          await refresh(project.id); message.textContent = "Project name updated.";
+        } catch (error) { message.textContent = error.message; }
+        finally { renameSave.disabled = false; }
+      });
+      const archive = node("button", "secondary-action", project.archived ? "Restore" : "Archive");
+      archive.type = "button";
+      archive.addEventListener("click", async () => {
+        archive.disabled = true;
+        const form = new FormData(); form.append("archived", String(!project.archived));
+        try { await request(`/api/projects/${encodeURIComponent(project.id)}/archive`, { method: "POST", body: form });
+          await refresh(project.id);
+          message.textContent = project.archived ? "Project restored. You can add new versions again." : "Project archived. Its saved evidence remains available.";
+        } catch (error) { message.textContent = error.message; }
+        finally { archive.disabled = false; }
+      });
+      actions.append(open, rename, archive);
+      card.append(actions, renameForm);
       portfolioList.append(card);
     }
   }
@@ -157,6 +211,106 @@
     portfolioProjects = projects;
     portfolioExport.disabled = !projects.length;
     renderPortfolio();
+    if (boardProjects !== null && boardDetails.open) refreshReviewBoard();
+  }
+
+  function visibleBoardProjects() {
+    if (!boardProjects) return [];
+    const query = boardSearch.value.trim().toLocaleLowerCase();
+    return boardProjects.filter((project) =>
+      (!query || [project.name, project.latest_filename].some((value) => value.toLocaleLowerCase().includes(query))) &&
+      (!boardTask.value || project.task === boardTask.value) &&
+      (boardStatus.value === "all" || boardStatus.value === "attention" && project.needs_attention ||
+       boardStatus.value === "active" && !project.archived || boardStatus.value === "archived" && project.archived));
+  }
+
+  function boardChange(project, value) {
+    const display = project.task === "classification" ? value * 100 : value;
+    return `${display > 0 ? "+" : ""}${display.toFixed(project.task === "classification" ? 1 : 3)}${project.task === "classification" ? " pp accuracy" : " MAE"}`;
+  }
+
+  function renderReviewBoard() {
+    const projects = visibleBoardProjects();
+    boardList.replaceChildren();
+    boardExport.disabled = !projects.length;
+    if (!projects.length) {
+      boardMessage.textContent = boardProjects.length ? "No projects match these filters." : "No saved projects yet.";
+      return;
+    }
+    const attention = projects.filter((project) => project.needs_attention).length;
+    boardMessage.textContent = `${projects.length} projects shown · ${attention} need attention. Paired counts use each project's saved baseline and latest version; metrics from different datasets are not directly comparable.`;
+    for (const project of projects) {
+      const card = node("article", "project-board-card");
+      const head = node("div", "project-board-head");
+      head.append(node("strong", "", project.name), node("span", "project-portfolio-task", `${project.task}${project.archived ? " · archived" : ""}`));
+      card.append(head);
+      card.append(node("p", "project-portfolio-meta", `V${project.baseline_version} baseline → V${project.latest_version} latest · ${project.sample_count} fixed samples`));
+      const metrics = node("div", "project-board-metrics");
+      metrics.append(node("span", "", `Baseline ${portfolioMetric(project, project.baseline_metric)}`),
+        node("strong", "", `Latest ${portfolioMetric(project, project.latest_metric)}`));
+      card.append(metrics);
+      if (project.candidate) {
+        card.append(node("p", project.task === "classification" ? project.metric_change > 0 ? "project-gain" : project.metric_change < 0 ? "project-loss" : "table-note" : project.metric_change < 0 ? "project-gain" : project.metric_change > 0 ? "project-loss" : "table-note",
+          `${boardChange(project, project.metric_change)} from saved baseline · ${boardChange(project, project.candidate.change_from_previous)} from V${project.candidate.previous_version}`));
+        const counts = node("div", "project-board-counts");
+        [["improved", "Improved"], ["regressed", "Regressed"], ["unchanged", "Unchanged"]].forEach(([key, label]) => {
+          const count = project.candidate[key];
+          const segment = node("div", `project-board-count project-board-${key}`);
+          const track = node("span", "project-board-count-track");
+          const fill = node("span", "project-board-count-fill");
+          fill.style.width = `${100 * count / project.sample_count}%`;
+          track.append(fill);
+          segment.append(node("span", "", label), track, node("strong", "", String(count)));
+          counts.append(segment);
+        });
+        card.append(counts);
+        if (project.candidate.weakest_class) {
+          const weak = project.candidate.weakest_class;
+          card.append(node("p", "project-portfolio-meta", `Lowest latest class accuracy: ${weak.label} · ${(weak.accuracy * 100).toFixed(1)}% of ${weak.count} samples`));
+        }
+      } else if (project.error) card.append(node("p", "project-loss", `Saved comparison needs repair: ${project.error}`));
+      else card.append(node("p", "table-note", "Add another version to compare with this baseline."));
+      const decisionKey = portfolioDecisionKey(project);
+      const decisionText = { none: "Decision pending", stale: "Decision needs recheck", approved: "Approved by reviewer", needs_work: "Needs work", deferred: "Deferred", unavailable: "Decision unavailable" }[decisionKey];
+      const indicators = node("div", "project-board-indicators");
+      indicators.append(node("span", `project-portfolio-decision project-portfolio-${decisionKey.replaceAll("_", "-")}`, decisionText));
+      if (project.open_reviews) indicators.append(node("span", "project-portfolio-alert", `${project.open_reviews} open sample reviews`));
+      if (project.candidate?.changed_reviews) indicators.append(node("span", "project-portfolio-alert", `${project.candidate.changed_reviews} reviews need recheck`));
+      if (project.review_error) indicators.append(node("span", "project-portfolio-alert", "Review notes unavailable"));
+      card.append(indicators);
+      const open = node("button", "secondary-action", project.version_count > 1 ? "Open candidate review →" : "Open timeline →");
+      open.type = "button";
+      open.addEventListener("click", async () => {
+        open.disabled = true;
+        try {
+          picker.value = project.id;
+          renderProject(await request(`/api/projects/${encodeURIComponent(project.id)}`));
+          if (project.version_count > 1) {
+            renderComparison(await request(`/api/projects/${encodeURIComponent(project.id)}/compare`));
+            const panel = comparison.querySelector(".project-candidate-check");
+            if (panel) panel.open = true;
+            comparison.hidden = false;
+            (panel || comparison).scrollIntoView({ behavior: "smooth", block: "start" });
+          } else detail.scrollIntoView({ behavior: "smooth", block: "start" });
+        } catch (error) { boardMessage.textContent = `Could not open ${project.name}: ${error.message}`; }
+        finally { open.disabled = false; }
+      });
+      card.append(open);
+      boardList.append(card);
+    }
+  }
+
+  async function refreshReviewBoard() {
+    const requestId = ++boardRequest;
+    boardRefresh.disabled = true;
+    boardMessage.textContent = "Reading saved candidate evidence…";
+    try {
+      const { projects } = await request("/api/projects/review-board");
+      if (requestId !== boardRequest) return;
+      boardProjects = projects;
+      renderReviewBoard();
+    } catch (error) { if (requestId === boardRequest) boardMessage.textContent = `Could not load review board: ${error.message}`; }
+    finally { if (requestId === boardRequest) boardRefresh.disabled = false; }
   }
 
   function decisionBadgeClass(item) {
@@ -405,6 +559,8 @@
       newModelFiles = [];
     }
     selected = project;
+    archivedNote.hidden = !project.archived;
+    versionForm.hidden = !!project.archived;
     renderFileOrder(newModelFiles, newModelOrder, project.versions.length + 1);
     detail.hidden = false;
     comparison.hidden = true;
@@ -471,7 +627,7 @@
     picker.replaceChildren(node("option", "", "Choose a project"));
     picker.firstChild.value = "";
     for (const project of projects) {
-      const option = node("option", "", `${project.name} (${project.versions.length} versions)`);
+      const option = node("option", "", `${project.name} (${project.versions.length} versions${project.archived ? ", archived" : ""})`);
       option.value = project.id;
       picker.append(option);
     }
@@ -2198,20 +2354,44 @@
     try { renderProject(await request(`/api/projects/${picker.value}`)); }
     catch (error) { message.textContent = error.message; }
   });
-  [portfolioSearch, portfolioTask, portfolioDecision, portfolioSort].forEach((control) =>
+  boardDetails.addEventListener("toggle", () => {
+    if (boardDetails.open) refreshReviewBoard();
+  });
+  boardRefresh.addEventListener("click", refreshReviewBoard);
+  [boardSearch, boardStatus, boardTask].forEach((control) =>
+    control.addEventListener(control === boardSearch ? "input" : "change", renderReviewBoard));
+  boardExport.addEventListener("click", () => {
+    const headers = ["Project", "Task", "Status", "Samples", "Versions", "Baseline", "Latest", "Model", "Metric", "Baseline metric", "Latest metric", "Change from baseline", "Change from previous", "Improved samples", "Regressed samples", "Unchanged samples", "Open reviews", "Changed reviews", "Decision", "Evidence error"];
+    const cell = (value) => {
+      const raw = String(value ?? "");
+      const safe = /^[=+@-]/.test(raw.trimStart()) && !/^-?\d+(\.\d+)?$/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replaceAll('"', '""')}"`;
+    };
+    const rows = visibleBoardProjects().map((project) => [project.name, project.task, project.archived ? "archived" : "active", project.sample_count,
+      project.version_count, project.baseline_version, project.latest_version, project.latest_filename, project.metric_name,
+      project.baseline_metric, project.latest_metric, project.metric_change, project.candidate?.change_from_previous,
+      project.candidate?.improved, project.candidate?.regressed, project.candidate?.unchanged,
+      project.open_reviews, project.candidate?.changed_reviews, portfolioDecisionKey(project), project.error]);
+    const csv = [headers, ...rows].map((row) => row.map(cell).join(",")).join("\r\n") + "\r\n";
+    const url = URL.createObjectURL(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" }));
+    const link = node("a"); link.href = url; link.download = "project-review-board.csv";
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  [portfolioSearch, portfolioStatus, portfolioTask, portfolioDecision, portfolioSort].forEach((control) =>
     control.addEventListener(control === portfolioSearch ? "input" : "change", renderPortfolio));
   portfolioRefresh.addEventListener("click", () => {
     portfolioList.replaceChildren(node("p", "table-note", "Refreshing saved projects…"));
     refreshPortfolio().catch((error) => { portfolioList.replaceChildren(node("p", "project-loss", error.message)); });
   });
   portfolioExport.addEventListener("click", () => {
-    const headers = ["Project", "Task", "Dataset", "Samples", "Saved versions", "Baseline version", "Latest version", "Latest model", "Latest saved at", "Metric", "Baseline metric", "Latest metric", "Metric change", "Latest decision", "Decision current"];
+    const headers = ["Project", "Status", "Needs attention", "Open sample reviews", "Task", "Dataset", "Samples", "Saved versions", "Baseline version", "Latest version", "Latest model", "Latest saved at", "Metric", "Baseline metric", "Latest metric", "Metric change", "Latest decision", "Decision current"];
     const csvCell = (value) => {
       const raw = String(value ?? "");
       const safe = /^[=+@-]/.test(raw.trimStart()) && !/^-?\d+(\.\d+)?$/.test(raw) ? `'${raw}` : raw;
       return `"${safe.replaceAll('"', '""')}"`;
     };
-    const rows = visiblePortfolioProjects().map((project) => [project.name, project.task, project.dataset, project.sample_count,
+    const rows = visiblePortfolioProjects().map((project) => [project.name, project.archived ? "archived" : "active", project.needs_attention, project.open_reviews, project.task, project.dataset, project.sample_count,
       project.version_count, project.baseline_version, project.latest_version, project.latest_filename, project.latest_at,
       project.metric_name, project.baseline_metric, project.latest_metric, project.metric_change,
       project.decision_error ? "unavailable" : project.decision?.status || "", project.decision ? project.decision.current : ""]);

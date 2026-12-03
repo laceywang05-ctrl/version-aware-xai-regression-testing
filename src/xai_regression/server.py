@@ -195,6 +195,9 @@ def _handler_class(
             elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "candidate-decisions":
                 project_id = segments[2]
                 project_operation = "candidate-decisions"
+            elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] in {"rename", "archive"}:
+                project_id = segments[2]
+                project_operation = segments[3]
             if route not in {
                 CLASSIFICATION_COMPARE_ROUTE,
                 CLASSIFICATION_EXPLANATION_ROUTE,
@@ -216,6 +219,21 @@ def _handler_class(
                     self.headers.get("Content-Type", ""),
                     self.rfile.read(length),
                 )
+                if project_operation == "rename":
+                    if "name" not in fields:
+                        raise ValueError("Provide a project name.")
+                    try:
+                        name = fields["name"][1].decode("utf-8")
+                    except UnicodeDecodeError as error:
+                        raise ValueError("Project name has invalid encoding.") from error
+                    self._send_json(200, project_store.rename_project(project_id, name))
+                    return
+                if project_operation == "archive":
+                    if "archived" not in fields or fields["archived"][1] not in {b"true", b"false"}:
+                        raise ValueError("Archived must be true or false.")
+                    archived = fields["archived"][1] == b"true"
+                    self._send_json(200, project_store.set_archived(project_id, archived))
+                    return
                 if project_operation == "import":
                     if fields.get("trusted", ("", b""))[1] != b"on":
                         raise ValueError("Confirm that the archive contains trusted model files.")
@@ -384,6 +402,12 @@ def _handler_class(
             if route == PROJECTS_ROUTE + "/overview":
                 try:
                     self._send_json(200, {"projects": project_store.portfolio_overview()})
+                except (OSError, ValueError) as error:
+                    self._send_json(400, {"error": str(error)})
+                return
+            if route == PROJECTS_ROUTE + "/review-board":
+                try:
+                    self._send_json(200, {"projects": project_store.review_board()})
                 except (OSError, ValueError) as error:
                     self._send_json(400, {"error": str(error)})
                 return

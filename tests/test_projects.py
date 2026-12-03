@@ -34,6 +34,126 @@ class ProjectStoreTests(unittest.TestCase):
         self.dataset = ("samples.csv", self.frame.to_csv(index=False).encode())
         self.manifest = json.dumps({"task": "classification", "label_column": "target", "id_column": "sample_id", "feature_columns": ["x"], "trusted_model_files": True}).encode()
 
+    def test_review_board_summarizes_saved_candidates_without_loading_models(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        classification = self.store.create_project(name="Digits", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.add_version(classification["id"], ("v2.joblib", model_bytes(tree)))
+        self.store.set_sample_review(classification["id"], "case-0", "needs_review", "Inspect case")
+
+        frame = pd.DataFrame({"sample_id": ["a", "b", "c"], "x": [0, 1, 2], "target": [0.0, 4.0, 8.0]})
+        manifest = json.dumps({"task": "regression", "label_column": "target", "id_column": "sample_id",
+            "feature_columns": ["x"], "trusted_model_files": True}).encode()
+        zero = DummyRegressor(strategy="constant", constant=0.0).fit(frame[["x"]], frame["target"])
+        four = DummyRegressor(strategy="constant", constant=4.0).fit(frame[["x"]], frame["target"])
+        regression = self.store.create_project(name="Numeric", task="regression",
+            dataset=("numeric.csv", frame.to_csv(index=False).encode()), manifest=manifest,
+            model=("zero.joblib", model_bytes(zero)))
+        self.store.add_version(regression["id"], ("four.joblib", model_bytes(four)))
+        single = self.store.create_project(name="New", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+
+        from unittest.mock import patch
+        with patch("joblib.load", side_effect=AssertionError("Models must not be loaded")):
+            rows = {item["id"]: item for item in ProjectStore(self.root).review_board()}
+        self.assertEqual(set(rows), {classification["id"], regression["id"], single["id"]})
+        self.assertEqual(rows[classification["id"]]["candidate"]["improved"], 4)
+        self.assertEqual(rows[classification["id"]]["candidate"]["regressed"], 0)
+        self.assertEqual(rows[classification["id"]]["open_reviews"], 1)
+        self.assertEqual(rows[classification["id"]]["candidate"]["previous_version"], 1)
+        self.assertEqual(rows[regression["id"]]["candidate"]["improved"], 2)
+        self.assertEqual(rows[regression["id"]]["metric_name"], "mae")
+        self.assertIsNone(rows[single["id"]]["candidate"])
+        self.assertIsNone(rows[single["id"]]["error"])
+
+        handler_type = _handler_class(self.root / "unused.json", [], None, None, self.store)
+        route = handler_type.__new__(handler_type)
+        route.path = "/api/projects/review-board"
+        route.wfile = BytesIO()
+        route.send_response = MagicMock()
+        route.send_header = MagicMock()
+        route.end_headers = MagicMock()
+        route.do_GET()
+        route.send_response.assert_called_once_with(200)
+        self.assertEqual(len(json.loads(route.wfile.getvalue())["projects"]), 3)
+
+    def test_review_board_isolates_damaged_evidence_and_archived_projects(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        project = self.store.create_project(name="Damaged", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(dummy)))
+        (self.root / project["id"] / "v2_predictions.json").write_text("{broken", encoding="utf-8")
+        other = self.store.create_project(name="Archived", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.set_archived(other["id"], True)
+        rows = {item["id"]: item for item in self.store.review_board()}
+        self.assertIsNotNone(rows[project["id"]]["error"])
+        self.assertTrue(rows[project["id"]]["needs_attention"])
+        self.assertIsNone(rows[project["id"]]["candidate"])
+        self.assertTrue(rows[other["id"]]["archived"])
+        self.assertFalse(rows[other["id"]]["needs_attention"])
+
+    def test_project_lifecycle_persists_and_archived_projects_keep_evidence(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Melissa", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        project_id = project["id"]
+        self.assertFalse(self.store.portfolio_overview()[0]["archived"])
+        with self.assertRaisesRegex(ValueError, "Project name"):
+            self.store.rename_project(project_id, "   ")
+        with self.assertRaisesRegex(ValueError, "Archived must"):
+            self.store.set_archived(project_id, "true")
+        self.store.rename_project(project_id, "Melissa study")
+        self.store.add_version(project_id, ("v2.joblib", model_bytes(tree)))
+        self.store.set_sample_review(project_id, "case-1", "needs_review", "Check baseline case")
+        self.store.record_candidate_decision(project_id, "approved", "Reviewed this saved candidate")
+        overview = ProjectStore(self.root).portfolio_overview()[0]
+        self.assertEqual(overview["name"], "Melissa study")
+        self.assertEqual(overview["open_reviews"], 1)
+        self.assertTrue(overview["needs_attention"])
+        self.assertTrue(overview["decision"]["current"])
+        self.store.set_archived(project_id, True)
+        reopened = ProjectStore(self.root)
+        self.assertTrue(reopened.get_project(project_id)["archived"])
+        self.assertFalse(reopened.portfolio_overview()[0]["needs_attention"])
+        self.assertTrue(reopened.portfolio_overview()[0]["decision"]["current"])
+        self.assertEqual(len(reopened.compare(project_id)["project"]["versions"]), 2)
+        with self.assertRaisesRegex(ValueError, "Restore this archived project"):
+            reopened.add_version(project_id, ("v3.joblib", model_bytes(tree)))
+        self.assertEqual(len(reopened.get_project(project_id)["versions"]), 2)
+        archive = reopened.export_project(project_id)
+        restored = reopened.import_project(archive)
+        self.assertTrue(restored["archived"])
+        reopened.set_archived(project_id, False)
+        self.assertFalse(reopened.get_project(project_id)["archived"])
+        self.assertIsNone(reopened.get_project(project_id)["archived_at"])
+        reopened.add_version(project_id, ("v3.joblib", model_bytes(tree)))
+        self.assertEqual(len(reopened.get_project(project_id)["versions"]), 3)
+
+    def test_project_lifecycle_routes(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        project = self.store.create_project(name="Original", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        handler_type = _handler_class(self.root / "unused.json", [], None, None, self.store)
+        for operation, field, value, expected in [("rename", "name", "New name", "New name"),
+                                                    ("archive", "archived", "true", True)]:
+            boundary = "lifecycle-test"
+            payload = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n"
+                       f"{value}\r\n--{boundary}--\r\n").encode()
+            route = handler_type.__new__(handler_type)
+            route.path = f"/api/projects/{project['id']}/{operation}"
+            route.headers = {"Content-Type": f"multipart/form-data; boundary={boundary}", "Content-Length": str(len(payload))}
+            route.rfile = BytesIO(payload)
+            route.wfile = BytesIO()
+            route.send_response = MagicMock()
+            route.send_header = MagicMock()
+            route.end_headers = MagicMock()
+            route.do_POST()
+            route.send_response.assert_called_once_with(200)
+            self.assertEqual(json.loads(route.wfile.getvalue())["name" if operation == "rename" else "archived"], expected)
+
     def test_portfolio_overview_keeps_projects_metrics_and_decisions_separate(self):
         dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
         tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
