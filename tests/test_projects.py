@@ -55,6 +55,57 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(result["review_queue"]["counts"]["improved"], 4)
         self.assertEqual(result["review_queue"]["counts"]["regressed"], 0)
 
+    def test_candidate_check_uses_saved_baseline_reviews_and_latest_predictions(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Candidate", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        with self.assertRaisesRegex(ValueError, "second version"):
+            self.store.candidate_check(project["id"])
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(tree)))
+        self.store.set_sample_review(project["id"], "case-4", "resolved", "Checked V2")
+        self.store.set_sample_review(project["id"], "case-5", "needs_review", "Check class 1")
+        self.store.add_version(project["id"], ("v3.joblib", model_bytes(dummy)))
+        self.store.set_baseline(project["id"], 2)
+        result = ProjectStore(self.root).candidate_check(project["id"])
+        self.assertEqual((result["baseline"]["number"], result["candidate"]["number"]), (2, 3))
+        self.assertEqual(result["metric"]["change"], -0.5)
+        self.assertEqual((result["samples"]["improved"], result["samples"]["regressed"]), (0, 4))
+        self.assertEqual(result["classes"][0]["label"], "1")
+        self.assertEqual(result["classes"][0]["change"], -1.0)
+        self.assertEqual(result["reviews"]["unresolved_count"], 1)
+        self.assertEqual(result["reviews"]["changed_count"], 2)
+        self.assertEqual(result["samples"]["regression_examples"][0]["sample_id"], "case-4")
+        handler_type = _handler_class(self.root / "unused.json", [], None, None, self.store)
+        route = handler_type.__new__(handler_type)
+        route.path = f"/api/projects/{project['id']}/candidate-check"
+        route.wfile = BytesIO()
+        route.send_response = MagicMock()
+        route.send_header = MagicMock()
+        route.end_headers = MagicMock()
+        route.do_GET()
+        route.send_response.assert_called_once_with(200)
+        self.assertEqual(json.loads(route.wfile.getvalue())["samples"]["regressed"], 4)
+
+    def test_candidate_check_regression_uses_absolute_errors(self):
+        frame = pd.DataFrame({"sample_id": ["a", "b", "c"], "x": [0, 1, 2], "target": [0.0, 4.0, 8.0]})
+        features = frame[["x"]]
+        labels = frame["target"]
+        manifest = json.dumps({"task": "regression", "label_column": "target", "id_column": "sample_id",
+                               "feature_columns": ["x"], "trusted_model_files": True}).encode()
+        zero = DummyRegressor(strategy="constant", constant=0.0).fit(features, labels)
+        four = DummyRegressor(strategy="constant", constant=4.0).fit(features, labels)
+        project = self.store.create_project(name="Regression check", task="regression",
+            dataset=("samples.csv", frame.to_csv(index=False).encode()), manifest=manifest,
+            model=("zero.joblib", model_bytes(zero)))
+        self.store.add_version(project["id"], ("four.joblib", model_bytes(four)))
+        result = self.store.candidate_check(project["id"])
+        self.assertAlmostEqual(result["metric"]["change"], -4 / 3)
+        self.assertTrue(result["metric"]["favors_candidate"])
+        self.assertEqual((result["samples"]["improved"], result["samples"]["regressed"], result["samples"]["unchanged"]), (2, 1, 0))
+        self.assertEqual(result["samples"]["regression_examples"][0]["sample_id"], "a")
+        self.assertEqual(result["classes"], [])
+
     def test_review_queue_tracks_returned_errors_and_saved_baseline(self):
         dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
         tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)

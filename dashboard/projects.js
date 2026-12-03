@@ -1213,6 +1213,94 @@
     load();
   }
 
+  function renderCandidateCheck(container, project, inspectSample) {
+    container.replaceChildren(node("p", "table-note", "Loading the latest saved comparison…"));
+    request(`/api/projects/${project.id}/candidate-check`).then((result) => {
+      container.replaceChildren();
+      const classification = result.task === "classification";
+      const metric = result.metric;
+      const formatMetric = (value) => classification ? `${(value * 100).toFixed(1)}%` : value.toFixed(3);
+      const formatChange = (value) => classification
+        ? `${value > 0 ? "+" : ""}${(value * 100).toFixed(1)} pp`
+        : `${value > 0 ? "+" : ""}${value.toFixed(3)}`;
+      container.append(node("p", "table-note", `V${result.baseline.number} · ${result.baseline.filename} → V${result.candidate.number} · ${result.candidate.filename}. Same ${result.sample_count} saved labelled samples from ${result.dataset}.`));
+      const tiles = node("div", "project-candidate-tiles");
+      const tile = (label, value, note, style = "") => {
+        const box = node("div", `project-candidate-tile ${style}`);
+        box.append(node("span", "", label), node("strong", "", value), node("small", "", note));
+        tiles.append(box);
+      };
+      tile(classification ? "Accuracy change" : "MAE change", formatChange(metric.change),
+        `${formatMetric(metric.baseline)} → ${formatMetric(metric.candidate)}; ${classification ? "higher" : "lower"} is better`,
+        metric.change === 0 ? "" : metric.favors_candidate ? "project-candidate-good" : "project-candidate-alert");
+      tile("Samples improved", String(result.samples.improved), classification ? "Wrong → correct" : "Lower absolute error", "project-candidate-good");
+      tile("Samples regressed", String(result.samples.regressed), classification ? "Correct → wrong" : "Higher absolute error", result.samples.regressed ? "project-candidate-alert" : "");
+      tile("Open reviews", String(result.reviews.unresolved_count), "Needs review or investigating", result.reviews.unresolved_count ? "project-candidate-alert" : "");
+      tile("Reviews to recheck", String(result.reviews.changed_count), "Prediction changed after a saved review", result.reviews.changed_count ? "project-candidate-alert" : "");
+      container.append(tiles);
+
+      if (classification) {
+        const losses = result.classes.filter((item) => item.change < -1e-12);
+        const classes = node("section", "project-candidate-section");
+        classes.append(node("h5", "", `Classes below baseline (${losses.length})`));
+        if (!losses.length) classes.append(node("p", "table-note", "No class has lower accuracy than the saved baseline on these samples."));
+        else {
+          const list = node("div", "project-candidate-list");
+          losses.forEach((item) => {
+            const row = node("div", "project-candidate-class");
+            row.append(node("strong", "", item.label), node("span", "", `${(item.baseline_accuracy * 100).toFixed(1)}% → ${(item.candidate_accuracy * 100).toFixed(1)}%`),
+              node("b", "project-loss", `${(item.change * 100).toFixed(1)} pp`), node("small", "", `${item.count} samples`));
+            list.append(row);
+          });
+          classes.append(list);
+        }
+        container.append(classes);
+      }
+
+      const renderCases = (heading, cases, total, describe) => {
+        const section = node("section", "project-candidate-section");
+        section.append(node("h5", "", `${heading} (${total})`));
+        if (!total) section.append(node("p", "table-note", "None on the saved samples."));
+        else {
+          const list = node("div", "project-candidate-cases");
+          cases.forEach((item) => {
+            const button = node("button", "secondary-action", `${item.sample_id} · ${describe(item)}`);
+            button.type = "button";
+            button.addEventListener("click", () => inspectSample(item.sample_id));
+            list.append(button);
+          });
+          section.append(list);
+          if (total > cases.length) section.append(node("p", "table-note", `Showing ${cases.length} of ${total}. Open the detailed comparison or review workspace for the remaining cases.`));
+        }
+        container.append(section);
+      };
+      renderCases("Regressed samples", result.samples.regression_examples, result.samples.regressed,
+        (item) => classification ? `${item.baseline_prediction} → ${item.candidate_prediction}` : `absolute error +${item.error_change.toFixed(3)}`);
+      renderCases("Unresolved human reviews", result.reviews.unresolved_examples, result.reviews.unresolved_count,
+        (item) => item.status.replaceAll("_", " "));
+      renderCases("Reviews with a changed prediction", result.reviews.changed_examples, result.reviews.changed_count,
+        (item) => `${item.reviewed_prediction} → ${item.latest_prediction}`);
+      const actions = node("div", "project-candidate-actions");
+      const download = node("button", "secondary-action", "Download check as JSON");
+      download.type = "button";
+      download.addEventListener("click", () => {
+        const url = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2) + "\n"], { type: "application/json" }));
+        const link = node("a");
+        link.href = url;
+        link.download = `project-${project.id.slice(0, 8)}-v${result.candidate.number}-check.json`;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 0);
+      });
+      const refresh = node("button", "secondary-action", "Refresh check");
+      refresh.type = "button";
+      refresh.addEventListener("click", () => renderCandidateCheck(container, project, inspectSample));
+      actions.append(download, refresh);
+      container.append(actions, node("p", "table-note", result.interpretation));
+    }).catch((error) => container.replaceChildren(node("p", "project-loss", `Could not load candidate check: ${error.message}`)));
+  }
+
   function renderComparison(report) {
     const project = report.project;
     const versions = project.versions;
@@ -1253,6 +1341,16 @@
     sampleForm.addEventListener("submit", (event) => { event.preventDefault(); inspectSample(sampleInput.value.trim()); });
     samplePanel.append(node("p", "table-note", "Uses the saved predictions; no model is rerun. For image projects, the saved preview appears when available."), sampleForm, sampleHistoryBody);
     comparison.append(samplePanel);
+    if (versions.length > 1) {
+      const checkPanel = node("details", "project-baseline-panel project-candidate-check");
+      checkPanel.append(node("summary", "", `Check latest V${versions.length} against the saved baseline before release`));
+      const checkBody = node("div", "project-candidate-body");
+      checkPanel.append(checkBody);
+      checkPanel.addEventListener("toggle", () => {
+        if (checkPanel.open) renderCandidateCheck(checkBody, project, inspectSample);
+      });
+      comparison.append(checkPanel);
+    }
     const cohortPanel = node("details", "project-baseline-panel project-cohort-panel");
     cohortPanel.append(node("summary", "", "Find where the latest version trails its history"));
     const cohortBody = node("div");
@@ -1579,6 +1677,8 @@
         pairDetail.replaceChildren();
         drawSavedBaselineSummary();
         drawBaseline();
+        const openCheck = comparison.querySelector(".project-candidate-check[open] .project-candidate-body");
+        if (openCheck) renderCandidateCheck(openCheck, project, inspectSample);
         if (reviewPanel) {
           try {
             const updatedReport = await request(`/api/projects/${project.id}/compare`);

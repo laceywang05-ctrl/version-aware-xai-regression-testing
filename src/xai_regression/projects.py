@@ -709,6 +709,102 @@ class ProjectStore:
             adjacent_changes.append(change)
         return {"project": metadata, "target_version": target, "comparisons": comparisons, "adjacent_changes": adjacent_changes, "class_trends": class_trends, "persistent_weak_classes": persistent_weak_classes, "persistent_failure_total": persistent_failure_total, "persistent_failures": persistent_failures, "review_queue": review_queue, "sample_change_total": len(sample_changes), "sample_changes": sample_changes[:100]}
 
+    def candidate_check(self, project_id: str) -> dict:
+        """Summarize the latest version against the saved baseline and human reviews.
+
+        This is descriptive evidence on the project's fixed labelled samples,
+        not an automatic release decision or a statistical significance test.
+        """
+        metadata = self.get_project(project_id)
+        versions = metadata["versions"]
+        if len(versions) < 2:
+            raise ValueError("Add a second version before checking the latest candidate.")
+        baseline_number = int(metadata.get("baseline_version", 1))
+        target_number = len(versions)
+        if not 1 <= baseline_number < target_number:
+            raise ValueError("Choose a saved baseline earlier than the latest version.")
+        baseline = versions[baseline_number - 1]
+        candidate = versions[-1]
+        directory = self._directory(project_id)
+        old_rows = json.loads((directory / f"v{baseline_number}_predictions.json").read_text(encoding="utf-8"))["rows"]
+        new_rows = json.loads((directory / f"v{target_number}_predictions.json").read_text(encoding="utf-8"))["rows"]
+        if len(old_rows) != metadata["sample_count"] or len(new_rows) != len(old_rows) or any(
+            old["sample_id"] != new["sample_id"] or old["actual"] != new["actual"]
+            for old, new in zip(old_rows, new_rows)
+        ):
+            raise ValueError("Saved version predictions are not aligned to the project dataset.")
+
+        classification = metadata["task"] == "classification"
+        metric_name = "accuracy" if classification else "mae"
+        before = baseline["metrics"][metric_name]
+        after = candidate["metrics"][metric_name]
+        metric_change = after - before
+        class_changes = []
+        if classification:
+            old_classes = baseline["class_metrics"]
+            new_classes = candidate["class_metrics"]
+            if len(old_classes) != len(new_classes):
+                raise ValueError("Saved class summaries are not aligned.")
+            for old_class, new_class in zip(old_classes, new_classes):
+                if old_class["label"] != new_class["label"] or old_class["count"] != new_class["count"]:
+                    raise ValueError("Saved class summaries are not aligned.")
+                class_changes.append({"label": old_class["label"], "count": old_class["count"],
+                                      "baseline_accuracy": old_class["accuracy"],
+                                      "candidate_accuracy": new_class["accuracy"],
+                                      "change": new_class["accuracy"] - old_class["accuracy"]})
+            class_changes.sort(key=lambda item: (item["change"], item["label"]))
+
+        improved = regressed = unchanged = 0
+        regression_samples = []
+        for old, new in zip(old_rows, new_rows):
+            if classification:
+                was_correct = old["prediction"] == old["actual"]
+                is_correct = new["prediction"] == new["actual"]
+                if not was_correct and is_correct:
+                    improved += 1
+                elif was_correct and not is_correct:
+                    regressed += 1
+                    regression_samples.append({"sample_id": old["sample_id"], "actual": old["actual"],
+                                               "baseline_prediction": old["prediction"],
+                                               "candidate_prediction": new["prediction"]})
+                else:
+                    unchanged += 1
+            else:
+                old_error = abs(old["prediction"] - old["actual"])
+                new_error = abs(new["prediction"] - new["actual"])
+                delta = new_error - old_error
+                if delta < -1e-12:
+                    improved += 1
+                elif delta > 1e-12:
+                    regressed += 1
+                    regression_samples.append({"sample_id": old["sample_id"], "actual": old["actual"],
+                                               "baseline_prediction": old["prediction"],
+                                               "candidate_prediction": new["prediction"],
+                                               "baseline_absolute_error": old_error,
+                                               "candidate_absolute_error": new_error,
+                                               "error_change": delta})
+                else:
+                    unchanged += 1
+        if not classification:
+            regression_samples.sort(key=lambda item: (-item["error_change"], item["sample_id"]))
+
+        review_data = self.sample_reviews(project_id, limit=None)
+        unresolved = [item for item in review_data["reviews"] if item["status"] in {"needs_review", "investigating"}]
+        changed = [item for item in review_data["reviews"] if item["changed_since_review"]]
+        return {"project_id": project_id, "project_name": metadata["name"], "task": metadata["task"],
+                "dataset": metadata["dataset"]["filename"], "sample_count": metadata["sample_count"],
+                "baseline": {"number": baseline_number, "filename": baseline["filename"]},
+                "candidate": {"number": target_number, "filename": candidate["filename"]},
+                "metric": {"name": metric_name, "baseline": before, "candidate": after, "change": metric_change,
+                           "favors_candidate": metric_change > 0 if classification else metric_change < 0},
+                "samples": {"improved": improved, "regressed": regressed, "unchanged": unchanged,
+                            "regression_examples": regression_samples[:20]},
+                "classes": class_changes,
+                "reviews": {"status_counts": review_data["counts"], "unresolved_count": len(unresolved),
+                            "unresolved_examples": unresolved[:20], "changed_count": len(changed),
+                            "changed_examples": changed[:20]},
+                "interpretation": "Descriptive evidence on saved labelled samples; human review is required before release."}
+
     def _review_data(self, project_id: str, category: str | None = None, class_label: str | None = None) -> tuple[dict, dict, list[dict]]:
         metadata = self.get_project(project_id)
         if metadata["task"] != "classification" or len(metadata["versions"]) < 2:

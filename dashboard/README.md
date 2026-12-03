@@ -179,6 +179,17 @@ class-by-version accuracy heatmap for classification, and exports the pair
 table and class accuracy table as CSV. Use the version-window selector when a
 project has more than 20 saved versions. This view reads saved predictions on
 the project's fixed labelled dataset and makes no significance claim.
+Expand **Check latest Vn against the saved baseline before release** for a
+compact review of the newest model. The check shows the baseline-to-candidate
+accuracy or MAE change, counts of improved and regressed samples, classification
+classes whose accuracy fell, unresolved human reviews, and reviews whose
+prediction changed after the note was saved. Click a sample to open its full
+version history. **Download check as JSON** saves the displayed evidence;
+**Refresh check** reads the current saved baseline and review notes again.
+The endpoint is `GET /api/projects/{id}/candidate-check`. It runs no models,
+uses the project's fixed labelled dataset, and never decides whether a model
+may be released. The person responsible for the project must interpret the
+results and any review notes.
 Use **Inspect Vn** beside any earlier version to see that specific pair's
 class accuracy changes and changed predictions (or absolute-error changes for
 regression). To inspect two historical versions, choose the earlier and later
