@@ -189,6 +189,9 @@ def _handler_class(
             elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "note":
                 project_id = segments[2]
                 project_operation = "note"
+            elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "sample-review":
+                project_id = segments[2]
+                project_operation = "sample-review"
             if route not in {
                 CLASSIFICATION_COMPARE_ROUTE,
                 CLASSIFICATION_EXPLANATION_ROUTE,
@@ -235,6 +238,17 @@ def _handler_class(
                     except (UnicodeDecodeError, ValueError) as error:
                         raise ValueError("Version number or note has invalid encoding.") from error
                     self._send_json(200, project_store.set_version_note(project_id, version, note))
+                    return
+                if project_operation == "sample-review":
+                    if not {"sample_id", "status", "note"} <= fields.keys():
+                        raise ValueError("Choose a sample, status, and review note.")
+                    try:
+                        sample_id = fields["sample_id"][1].decode("utf-8")
+                        status = fields["status"][1].decode("utf-8")
+                        note = fields["note"][1].decode("utf-8")
+                    except UnicodeDecodeError as error:
+                        raise ValueError("Review fields have invalid encoding.") from error
+                    self._send_json(200, project_store.set_sample_review(project_id, sample_id, status, note))
                     return
                 if project_operation == "create":
                     required = {"name", "task", "dataset", "manifest", "model"}
@@ -420,6 +434,14 @@ def _handler_class(
                             offset=int(parameters.get("offset", [0])[0]),
                             limit=int(parameters.get("limit", [50])[0]),
                         )
+                    elif len(segments) == 4 and segments[3] == "sample-reviews":
+                        parameters = parse_qs(parsed.query)
+                        result = project_store.sample_reviews(
+                            segments[2], status=parameters.get("status", [None])[0],
+                            search=parameters.get("search", [""])[0],
+                            offset=int(parameters.get("offset", [0])[0]),
+                            limit=int(parameters.get("limit", [50])[0]),
+                        )
                     elif len(segments) == 4 and segments[3] == "sample":
                         sample_id = parse_qs(parsed.query).get("sample_id", [None])[0]
                         if sample_id is None:
@@ -519,6 +541,20 @@ def _handler_class(
                         self.send_response(200)
                         self.send_header("Content-Type", "text/csv; charset=utf-8")
                         self.send_header("Content-Disposition", f'attachment; filename="project-{segments[2][:8]}-consensus.csv"')
+                        self.send_header("Content-Length", str(len(payload)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(payload)
+                        return
+                    elif len(segments) == 4 and segments[3] == "sample-reviews.csv":
+                        parameters = parse_qs(parsed.query)
+                        payload = project_store.export_sample_reviews_csv(
+                            segments[2], status=parameters.get("status", [None])[0],
+                            search=parameters.get("search", [""])[0],
+                        )
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/csv; charset=utf-8")
+                        self.send_header("Content-Disposition", f'attachment; filename="project-{segments[2][:8]}-sample-reviews.csv"')
                         self.send_header("Content-Length", str(len(payload)))
                         self.send_header("Cache-Control", "no-store")
                         self.end_headers()

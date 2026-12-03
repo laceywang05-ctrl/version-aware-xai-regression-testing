@@ -111,6 +111,43 @@ class ProjectStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not found"):
             self.store.sample_history(project["id"], "missing")
 
+    def test_sample_reviews_persist_filter_export_and_restore(self):
+        model = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        project = self.store.create_project(name="Review notes", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(model)))
+        self.store.set_sample_review(project["id"], "case-4", "needs_review", "=check the label")
+        self.store.set_sample_review(project["id"], "case-5", "resolved", "Confirmed")
+        reopened = ProjectStore(self.root)
+        self.assertEqual(reopened.sample_history(project["id"], "case-4")["review"]["status"], "needs_review")
+        result = reopened.sample_reviews(project["id"], status="needs_review", search="label", limit=1)
+        self.assertEqual((result["total"], result["counts"]["unreviewed"]), (1, 6))
+        self.assertEqual(result["reviews"][0]["sample_id"], "case-4")
+        export = reopened.export_sample_reviews_csv(project["id"]).decode("utf-8-sig")
+        self.assertEqual(len(export.splitlines()), 3)
+        self.assertIn("'=check the label", export)
+        restored_store = ProjectStore(self.root / "restored-reviews")
+        restored = restored_store.import_project(self.store.export_project(project["id"]))
+        self.assertEqual(restored_store.sample_history(restored["id"], "case-5")["review"]["note"], "Confirmed")
+        self.store.set_sample_review(project["id"], "case-4", "unreviewed", "")
+        self.assertIsNone(self.store.sample_history(project["id"], "case-4")["review"])
+        with self.assertRaisesRegex(ValueError, "valid review status"):
+            self.store.set_sample_review(project["id"], "case-4", "done", "")
+        with self.assertRaisesRegex(ValueError, "not found"):
+            self.store.set_sample_review(project["id"], "missing", "needs_review", "")
+
+    def test_sample_review_export_includes_rows_beyond_first_page(self):
+        frame = pd.DataFrame({"sample_id": [f"case-{i}" for i in range(120)],
+                              "x": [0] * 60 + [1] * 60, "target": [0] * 60 + [1] * 60})
+        model = DummyClassifier(strategy="most_frequent").fit(frame[["x"]], frame["target"])
+        project = self.store.create_project(name="Many reviews", task="classification",
+            dataset=("samples.csv", frame.to_csv(index=False).encode()), manifest=self.manifest,
+            model=("v1.joblib", model_bytes(model)))
+        for index in range(105):
+            self.store.set_sample_review(project["id"], f"case-{index}", "needs_review", "Check")
+        first = self.store.sample_reviews(project["id"], status="needs_review")
+        self.assertEqual((first["total"], len(first["reviews"]), first["has_more"]), (105, 50, True))
+        self.assertEqual(len(self.store.export_sample_reviews_csv(project["id"], status="needs_review").decode("utf-8-sig").splitlines()), 106)
+
     def test_class_cohorts_find_lost_success_and_best_class_version(self):
         dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
         tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
@@ -413,6 +450,20 @@ class ProjectStoreTests(unittest.TestCase):
         handler.do_GET()
         handler.send_response.assert_called_once_with(200)
         self.assertEqual(len(handler.wfile.getvalue().decode("utf-8-sig").splitlines()), 5)
+        self.store.set_sample_review(project["id"], "case-4", "needs_review", "Check prediction")
+        handler.path = f"/api/projects/{project['id']}/sample-reviews?status=needs_review"
+        handler.wfile = BytesIO()
+        handler.send_response.reset_mock()
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(200)
+        self.assertEqual(json.loads(handler.wfile.getvalue())["reviews"][0]["sample_id"], "case-4")
+        handler.path = f"/api/projects/{project['id']}/sample-reviews.csv?status=needs_review"
+        handler.wfile = BytesIO()
+        handler.send_response.reset_mock()
+        handler.send_header.reset_mock()
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(200)
+        self.assertIn("case-4,needs_review,Check prediction", handler.wfile.getvalue().decode("utf-8-sig"))
 
         handler.path = f"/api/projects/{project['id']}/consensus?status=plurality_correct&limit=2"
         handler.wfile = BytesIO()
