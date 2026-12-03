@@ -77,6 +77,16 @@
 .project-sample-history-form { display:flex; gap:.7rem; flex-wrap:wrap; margin:1rem 0; }
 .project-sample-history-form input { flex:1 1 18rem; min-width:0; padding:.6rem; border:1px solid #cddfe4; border-radius:.5rem; }
 .project-sample-history-body { margin-top:1rem; }
+.project-sample-review-form { display:grid; grid-template-columns:minmax(12rem,1fr) minmax(15rem,2fr); gap:.75rem; margin:1.25rem 0 0; padding:1rem; border:1px solid #c9ded9; border-radius:.75rem; background:#f2faf7; }
+.project-sample-review-form h5 { grid-column:1 / -1; margin:0; font-size:1rem; }
+.project-sample-review-form label { display:grid; align-content:start; gap:.35rem; font-weight:700; }
+.project-sample-review-form select, .project-sample-review-form textarea, .project-sample-reviews-panel input { width:100%; padding:.55rem; border:1px solid #cddfe4; border-radius:.5rem; background:#fff; font:inherit; }
+.project-sample-review-form textarea { resize:vertical; }
+.project-sample-review-form button { justify-self:start; }
+.project-sample-review-form > .table-note { align-self:center; margin:0; }
+.project-sample-reviews-panel .project-review-download { display:inline-block; margin:.3rem 0 .5rem; }
+.project-sample-review-table { min-width:52rem; }
+.project-sample-review-table td:nth-last-child(3) { min-width:12rem; max-width:24rem; overflow-wrap:anywhere; }
 .project-history-image { display:block; width:96px; height:96px; object-fit:contain; margin:.7rem 0; border:1px solid #d5e3e8; border-radius:.5rem; background:#fff; }
 .project-sample-link { padding:0; border:0; background:transparent; color:#176c89; font:inherit; text-decoration:underline; cursor:pointer; }
 .project-cohort-summary { margin:1rem 0 1.4rem; }
@@ -156,4 +166,5 @@
 .project-sample-filters select { min-width:12rem; padding:.55rem; border:1px solid #cddfe4; border-radius:.5rem; background:#fff; }
 @media(max-width:900px) { .project-pair-row { grid-template-columns:minmax(9rem,1fr) minmax(8rem,1fr); } .project-pair-bars { grid-column:1 / -1; } .project-pair-row > .secondary-action { justify-self:start; } }
 @media(max-width:700px) { .project-form { grid-template-columns:1fr; } }
+@media(max-width:700px) { .project-sample-review-form { grid-template-columns:1fr; } }
 @media(max-width:480px) { .project-pair-row { grid-template-columns:1fr; } .project-pair-bars { grid-column:auto; } .project-pair-bar-line { grid-template-columns:6.8rem minmax(2rem,1fr) 3.4rem; } }

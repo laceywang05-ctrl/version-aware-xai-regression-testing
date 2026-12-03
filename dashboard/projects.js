@@ -365,6 +365,36 @@
       const scroll = node("div", "table-scroll");
       scroll.append(table);
       container.append(scroll);
+      const reviewForm = node("form", "project-sample-review-form");
+      reviewForm.append(node("h5", "", "Review this sample"));
+      const statusLabel = node("label", "", "Status");
+      const statusSelect = node("select");
+      [["unreviewed", "Unreviewed"], ["needs_review", "Needs review"],
+        ["investigating", "Investigating"], ["resolved", "Resolved"],
+        ["accepted_risk", "Accepted risk"]].forEach(([value, label]) => {
+          const option = node("option", "", label); option.value = value; statusSelect.append(option);
+        });
+      statusSelect.value = result.review?.status || "unreviewed";
+      statusLabel.append(statusSelect);
+      const noteLabel = node("label", "", "Note (up to 500 characters)");
+      const noteInput = node("textarea"); noteInput.maxLength = 500; noteInput.rows = 3;
+      noteInput.value = result.review?.note || "";
+      noteLabel.append(noteInput);
+      const save = node("button", "secondary-action", "Save review"); save.type = "submit";
+      const message = node("span", "table-note", result.review?.updated_at ? `Last saved ${result.review.updated_at}` : "Not reviewed yet");
+      message.setAttribute("role", "status");
+      reviewForm.append(statusLabel, noteLabel, save, message);
+      reviewForm.addEventListener("submit", async (event) => {
+        event.preventDefault(); save.disabled = true; message.textContent = "Saving…";
+        const form = new FormData(); form.append("sample_id", result.sample_id);
+        form.append("status", statusSelect.value); form.append("note", noteInput.value);
+        try {
+          const saved = await request(`/api/projects/${encodeURIComponent(projectId)}/sample-review`, { method: "POST", body: form });
+          message.textContent = saved.review ? `Saved · ${saved.review.updated_at}` : "Review cleared";
+        } catch (error) { message.textContent = error.message; }
+        finally { save.disabled = false; }
+      });
+      container.append(reviewForm);
     } catch (error) { if (container.dataset.requestId === requestId) container.replaceChildren(node("p", "project-loss", error.message)); }
   }
 
@@ -1092,6 +1122,81 @@
     load();
   }
 
+  function renderSampleReviewWorkspace(container, project, inspectSample) {
+    container.replaceChildren(node("p", "table-note", "Save a status and note in a sample's history, then find it here. Reviews remain in this project across restarts and backups."));
+    const filters = node("div", "project-sample-filters");
+    const statusLabel = node("label", "", "Review status");
+    const statusSelect = node("select");
+    [["", "All saved reviews"], ["needs_review", "Needs review"], ["investigating", "Investigating"],
+      ["resolved", "Resolved"], ["accepted_risk", "Accepted risk"], ["unreviewed", "Unreviewed with a note"]]
+      .forEach(([value, label]) => { const option = node("option", "", label); option.value = value; statusSelect.append(option); });
+    statusLabel.append(statusSelect);
+    const searchLabel = node("label", "", "Sample ID or note");
+    const search = node("input"); search.type = "search"; search.maxLength = 100;
+    search.placeholder = "Search saved reviews"; searchLabel.append(search);
+    const searchButton = node("button", "secondary-action", "Search"); searchButton.type = "button";
+    const refresh = node("button", "secondary-action", "Refresh"); refresh.type = "button";
+    filters.append(statusLabel, searchLabel, searchButton, refresh);
+    const download = node("a", "secondary-action project-review-download", "Download matching reviews (CSV)");
+    download.setAttribute("download", `project-${project.id.slice(0, 8)}-sample-reviews.csv`);
+    const counts = node("div", "project-review-tiles");
+    const rows = node("div");
+    container.append(filters, download, counts, rows);
+    const parameters = (offset = 0) => {
+      const query = new URLSearchParams({ offset: String(offset), limit: "50" });
+      if (statusSelect.value) query.set("status", statusSelect.value);
+      if (search.value.trim()) query.set("search", search.value.trim());
+      return query;
+    };
+    const load = async (offset = 0) => {
+      const requestId = String((Number(rows.dataset.requestId) || 0) + 1);
+      rows.dataset.requestId = requestId;
+      rows.replaceChildren(node("p", "table-note", "Loading saved reviews…"));
+      const query = parameters(offset);
+      query.delete("offset"); query.delete("limit");
+      download.href = `/api/projects/${encodeURIComponent(project.id)}/sample-reviews.csv${query.size ? `?${query}` : ""}`;
+      try {
+        const result = await request(`/api/projects/${encodeURIComponent(project.id)}/sample-reviews?${parameters(offset)}`);
+        if (selected?.id !== project.id || rows.dataset.requestId !== requestId) return;
+        counts.replaceChildren();
+        [["Needs review", result.counts.needs_review], ["Investigating", result.counts.investigating],
+          ["Resolved", result.counts.resolved], ["Accepted risk", result.counts.accepted_risk]]
+          .forEach(([label, value]) => { const tile = node("div", "project-review-tile"); tile.append(node("strong", "", String(value)), node("span", "", label)); counts.append(tile); });
+        rows.replaceChildren(node("p", "table-note", `Showing ${result.reviews.length ? offset + 1 : 0}–${offset + result.reviews.length} of ${result.total} saved reviews. ${result.counts.unreviewed} samples remain unreviewed.`));
+        if (!result.reviews.length) { rows.append(node("p", "table-note", "No saved reviews match these filters.")); return; }
+        const table = node("table", "comparison-table project-sample-review-table");
+        const head = node("tr");
+        [...(result.has_images ? ["Image"] : []), "Sample", "Status", "Actual", "Latest prediction", "Note", "Updated", "History"]
+          .forEach((label) => head.append(node("th", "", label)));
+        table.append(head);
+        result.reviews.forEach((item) => {
+          const row = node("tr");
+          if (result.has_images) {
+            const cell = node("td");
+            if (item.has_image) { const image = node("img", "project-sample-image"); image.src = `/api/projects/${encodeURIComponent(project.id)}/image?${new URLSearchParams({ sample_id: item.sample_id })}`; image.alt = `Sample ${item.sample_id}`; image.loading = "lazy"; cell.append(image); }
+            row.append(cell);
+          }
+          const statusText = { unreviewed: "Unreviewed", needs_review: "Needs review", investigating: "Investigating", resolved: "Resolved", accepted_risk: "Accepted risk" }[item.status];
+          [item.sample_id, statusText, item.actual, item.latest_prediction, item.note || "—", new Date(item.updated_at).toLocaleString()]
+            .forEach((value) => row.append(node("td", "", String(value))));
+          const button = node("button", "project-sample-link", "View history"); button.type = "button";
+          button.addEventListener("click", () => inspectSample(item.sample_id));
+          const cell = node("td"); cell.append(button); row.append(cell); table.append(row);
+        });
+        const scroll = node("div", "table-scroll"); scroll.append(table); rows.append(scroll);
+        const pages = node("div", "project-sample-pages");
+        if (offset > 0) { const previous = node("button", "secondary-action", "Previous"); previous.type = "button"; previous.addEventListener("click", () => load(Math.max(0, offset - 50))); pages.append(previous); }
+        if (result.has_more) { const next = node("button", "secondary-action", "Next"); next.type = "button"; next.addEventListener("click", () => load(offset + 50)); pages.append(next); }
+        rows.append(pages);
+      } catch (error) { if (rows.dataset.requestId === requestId) rows.replaceChildren(node("p", "project-loss", error.message)); }
+    };
+    statusSelect.addEventListener("change", () => load());
+    searchButton.addEventListener("click", () => load());
+    search.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); load(); } });
+    refresh.addEventListener("click", () => load());
+    load();
+  }
+
   function renderComparison(report) {
     const project = report.project;
     const versions = project.versions;
@@ -1163,6 +1268,13 @@
       }
     });
     comparison.append(consensusPanel);
+    const reviewsPanel = node("details", "project-baseline-panel project-sample-reviews-panel");
+    reviewsPanel.append(node("summary", "", "Review saved samples and track decisions"));
+    const reviewsBody = node("div"); reviewsPanel.append(reviewsBody);
+    reviewsPanel.addEventListener("toggle", () => {
+      if (reviewsPanel.open) renderSampleReviewWorkspace(reviewsBody, project, inspectSample);
+    });
+    comparison.append(reviewsPanel);
     const pairBox = node("div", "project-pair-results");
     pairBox.append(node("h4", "", `V${report.target_version} versus earlier versions`));
     const pairDetail = node("div", "project-pair-detail");

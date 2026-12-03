@@ -34,6 +34,9 @@ from xai_regression.upload_comparison import (
 )
 
 MAX_PROJECT_ARCHIVE_BYTES = 200 * 1024 * 1024
+REVIEW_STATUSES = ("unreviewed", "needs_review", "investigating", "resolved", "accepted_risk")
+MAX_REVIEW_NOTES = 10000
+MAX_REVIEW_FILE_BYTES = 8 * 1024 * 1024
 
 
 def _review_rows(records: list[list[dict]], baseline: int, target: int) -> tuple[dict, list[dict]]:
@@ -278,6 +281,8 @@ class ProjectStore:
             directory = self._directory(project_id)
             metadata = self._read(directory)
             names = ["project.json", "dataset.csv", "manifest.json"]
+            if (directory / "review_notes.json").is_file():
+                names.append("review_notes.json")
             if (directory / "images.zip").is_file():
                 names.append("images.zip")
             for version in metadata["versions"]:
@@ -310,6 +315,8 @@ class ProjectStore:
                 if not isinstance(versions, list) or not versions or len(versions) > 1000:
                     raise ValueError("Project archive has invalid versions.")
                 expected = {"project.json", "dataset.csv", "manifest.json"}
+                if "review_notes.json" in names:
+                    expected.add("review_notes.json")
                 if "images.zip" in names:
                     expected.add("images.zip")
                 for index, version in enumerate(versions, start=1):
@@ -326,6 +333,11 @@ class ProjectStore:
                 if len(ids) != metadata.get("sample_count"):
                     raise ValueError("Project sample count does not match its dataset.")
                 actual = [float(value) if metadata["task"] == "regression" else str(_json_value(value)) for value in labels]
+                if "review_notes.json" in names:
+                    review_payload = archive.read("review_notes.json")
+                    if len(review_payload) > MAX_REVIEW_FILE_BYTES:
+                        raise ValueError("Project review notes exceed the 8 MB limit.")
+                    self._validate_review_notes(json.loads(review_payload), set(ids))
                 for index, version in enumerate(versions, start=1):
                     model = archive.read(f"v{index}.joblib")
                     if artifact_fingerprint(version["fingerprint"]["filename"], model) != version["fingerprint"]:
@@ -378,6 +390,98 @@ class ProjectStore:
             updated = {**metadata, "versions": versions}
             self._write(directory / "project.json", updated)
             return updated
+
+    @staticmethod
+    def _validate_review_notes(notes: object, sample_ids: set[str]) -> dict:
+        if not isinstance(notes, dict) or len(notes) > MAX_REVIEW_NOTES:
+            raise ValueError("Project review notes have an invalid format or count.")
+        for sample_id, entry in notes.items():
+            if sample_id not in sample_ids or not isinstance(entry, dict):
+                raise ValueError("Project review notes reference an invalid sample.")
+            status, note, updated_at = entry.get("status"), entry.get("note"), entry.get("updated_at")
+            if not isinstance(status, str) or status not in REVIEW_STATUSES or not isinstance(note, str) or len(note) > 500 or not isinstance(updated_at, str) or len(updated_at) > 64:
+                raise ValueError("Project review note has invalid fields.")
+            if any(ord(char) < 32 and char not in "\n\t" for char in note):
+                raise ValueError("Project review note has invalid characters.")
+        return notes
+
+    def _read_review_notes(self, directory: Path) -> dict:
+        path = directory / "review_notes.json"
+        if not path.is_file():
+            return {}
+        if path.stat().st_size > MAX_REVIEW_FILE_BYTES:
+            raise ValueError("Project review notes exceed the 8 MB limit.")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def set_sample_review(self, project_id: str, sample_id: str, status: str, note: str) -> dict:
+        """Persist one human review decision without changing model predictions."""
+        if not isinstance(sample_id, str) or not sample_id or len(sample_id) > 1024:
+            raise ValueError("Choose a valid sample ID.")
+        if status not in REVIEW_STATUSES:
+            raise ValueError("Choose a valid review status.")
+        if not isinstance(note, str) or len(note) > 500 or any(ord(char) < 32 and char not in "\n\t" for char in note):
+            raise ValueError("Review note must contain at most 500 printable characters.")
+        note = note.strip()
+        with self._lock:
+            directory = self._directory(project_id)
+            first = json.loads((directory / "v1_predictions.json").read_text(encoding="utf-8"))["rows"]
+            if sample_id not in {item["sample_id"] for item in first}:
+                raise ValueError("Sample ID was not found in this project.")
+            notes = self._read_review_notes(directory)
+            self._validate_review_notes(notes, {item["sample_id"] for item in first})
+            if status == "unreviewed" and not note:
+                notes.pop(sample_id, None)
+                entry = None
+            else:
+                notes[sample_id] = {"status": status, "note": note, "updated_at": _now()}
+                entry = notes[sample_id]
+            if len(notes) > MAX_REVIEW_NOTES:
+                raise ValueError("Project review notes exceed the 10,000-sample limit.")
+            if len(json.dumps(notes, ensure_ascii=False).encode("utf-8")) > MAX_REVIEW_FILE_BYTES:
+                raise ValueError("Project review notes exceed the 8 MB limit.")
+            self._write(directory / "review_notes.json", notes)
+            return {"sample_id": sample_id, "review": entry}
+
+    def sample_reviews(self, project_id: str, *, status: str | None = None, search: str = "",
+                       offset: int = 0, limit: int | None = 50) -> dict:
+        if status is not None and status not in REVIEW_STATUSES:
+            raise ValueError("Unknown review status filter.")
+        if not isinstance(search, str) or len(search) > 100 or offset < 0 or (limit is not None and not 1 <= limit <= 100):
+            raise ValueError("Review search or page size is invalid.")
+        directory = self._directory(project_id)
+        metadata = self._read(directory)
+        notes = self._read_review_notes(directory)
+        latest = json.loads((directory / f"v{len(metadata['versions'])}_predictions.json").read_text(encoding="utf-8"))["rows"]
+        indexed = {item["sample_id"]: item for item in latest}
+        self._validate_review_notes(notes, set(indexed))
+        counts = {value: 0 for value in REVIEW_STATUSES}
+        counts["unreviewed"] = metadata["sample_count"] - len(notes)
+        for entry in notes.values():
+            counts[entry["status"]] += 1
+        matches = [{"sample_id": sample_id, **entry, "actual": indexed[sample_id]["actual"],
+                    "latest_prediction": indexed[sample_id]["prediction"]}
+                   for sample_id, entry in notes.items() if (status is None or entry["status"] == status)
+                   and (not search or search.casefold() in sample_id.casefold() or search.casefold() in entry["note"].casefold())]
+        matches.sort(key=lambda item: (item["updated_at"], item["sample_id"]), reverse=True)
+        shown = matches[offset:offset + limit] if limit is not None else matches[offset:]
+        if (directory / "images.zip").is_file():
+            image_names = self._sample_image_names(project_id)
+            for item in shown:
+                item["has_image"] = item["sample_id"] in image_names
+        return {"project_id": project_id, "counts": counts, "total": len(matches), "offset": offset,
+                "limit": limit, "has_more": offset + len(shown) < len(matches),
+                "has_images": (directory / "images.zip").is_file(), "reviews": shown}
+
+    def export_sample_reviews_csv(self, project_id: str, *, status: str | None = None,
+                                  search: str = "") -> bytes:
+        result = self.sample_reviews(project_id, status=status, search=search, limit=None)
+        output = StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["sample_id", "status", "note", "updated_at", "actual", "latest_prediction"])
+        for item in result["reviews"]:
+            writer.writerow([_safe_csv_cell(item[key]) for key in
+                             ("sample_id", "status", "note", "updated_at", "actual", "latest_prediction")])
+        return output.getvalue().encode("utf-8-sig")
 
     def _sample_image_names(self, project_id: str) -> dict[str, str]:
         directory = self._directory(project_id)
@@ -662,9 +766,10 @@ class ProjectStore:
                     point["error_change"] = delta
             history.append(point)
         has_image = (directory / "images.zip").is_file() and sample_id in self._sample_image_names(project_id)
+        review = self._read_review_notes(directory).get(sample_id)
         return {"project_id": project_id, "task": metadata["task"], "sample_id": sample_id,
                 "actual": actual, "has_image": has_image, "baseline_version": metadata.get("baseline_version", 1),
-                "history": history}
+                "history": history, "review": review}
 
     def cohort_insights(self, project_id: str, *, class_label: str | None = None,
                         status: str | None = None, pattern: str | None = None,

@@ -42,6 +42,17 @@ by Git. Later, choose the same project and upload one or more new trusted
 saved CSV before appending the batch; if one fails, none of that batch is saved.
 The total request size is limited to 200 MB by the local server.
 Restarting the local server preserves the project history.
+In **Compare saved versions**, expand **Trace one sample through every version**
+and open a sample to save a review status and a short note. The statuses are
+Needs review, Investigating, Resolved, Accepted risk, and Unreviewed. The
+review changes no predictions. Expand **Review saved samples and track
+decisions** to filter saved reviews by status or search sample IDs and notes.
+The table shows the latest saved prediction and links back to each sample's
+full version history. **Download matching reviews (CSV)** exports all matching
+records, including records beyond the current 50-row page. Unreviewed samples
+without a note are counted but are not listed as saved review records.
+Review notes persist across restarts and are included in complete project
+backups. Restore recreates the same notes and validates their sample IDs.
 Use **Download complete project backup** on a selected project to save a ZIP
 containing its dataset, manifest, optional sample images, all saved trusted
 model files, prediction snapshots, version notes, and baseline choice. On a
