@@ -234,6 +234,16 @@ model. Historical models can be included at creation. Later, upload one or more
 new trusted models in order; the local server evaluates all of them on the saved
 dataset and appends V2, V3, and so on. Project histories
 are kept separately under `artifacts/projects/` and survive server restarts.
+The **Project overview** above the upload forms summarizes all saved projects
+without rerunning models: fixed sample count, version count, saved baseline to
+latest accuracy or MAE change, a metric trend, and the latest version's human
+decision. Search or filter by task and decision, sort by recent update or number
+of versions, open a project's timeline, or download the visible overview as CSV.
+"Needs recheck" means the saved decision's evidence changed; a decision on an
+older version does not automatically approve the newest version. Classification
+accuracy changes are in percentage points, while negative MAE changes improve
+regression. These values summarize each project's own fixed evaluation set and
+should not be compared as a common score across different projects.
 To move a project to another local installation, download its complete backup
 ZIP and restore it there as a separate project. The ZIP includes trusted model
 files, labelled data, images when supplied, and all saved version results; keep

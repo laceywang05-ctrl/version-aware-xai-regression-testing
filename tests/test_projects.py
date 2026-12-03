@@ -34,6 +34,59 @@ class ProjectStoreTests(unittest.TestCase):
         self.dataset = ("samples.csv", self.frame.to_csv(index=False).encode())
         self.manifest = json.dumps({"task": "classification", "label_column": "target", "id_column": "sample_id", "feature_columns": ["x"], "trusted_model_files": True}).encode()
 
+    def test_portfolio_overview_keeps_projects_metrics_and_decisions_separate(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        classification = self.store.create_project(name="Melissa", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.add_version(classification["id"], ("v2.joblib", model_bytes(tree)))
+        self.store.record_candidate_decision(classification["id"], "approved", "Reviewed the new model")
+
+        frame = pd.DataFrame({"sample_id": ["a", "b", "c"], "x": [0, 1, 2], "target": [0.0, 4.0, 8.0]})
+        features, labels = frame[["x"]], frame["target"]
+        regression_manifest = json.dumps({"task": "regression", "label_column": "target", "id_column": "sample_id",
+            "feature_columns": ["x"], "trusted_model_files": True}).encode()
+        zero = DummyRegressor(strategy="constant", constant=0.0).fit(features, labels)
+        four = DummyRegressor(strategy="constant", constant=4.0).fit(features, labels)
+        regression = self.store.create_project(name="Numeric", task="regression",
+            dataset=("regression.csv", frame.to_csv(index=False).encode()), manifest=regression_manifest,
+            model=("zero.joblib", model_bytes(zero)))
+        self.store.add_version(regression["id"], ("four.joblib", model_bytes(four)))
+
+        rows = {item["id"]: item for item in ProjectStore(self.root).portfolio_overview()}
+        self.assertEqual(set(rows), {classification["id"], regression["id"]})
+        self.assertEqual(rows[classification["id"]]["metric_name"], "accuracy")
+        self.assertEqual(rows[classification["id"]]["metric_change"], 0.5)
+        self.assertEqual(rows[classification["id"]]["decision"]["status"], "approved")
+        self.assertTrue(rows[classification["id"]]["decision"]["current"])
+        self.assertEqual(rows[regression["id"]]["metric_name"], "mae")
+        self.assertAlmostEqual(rows[regression["id"]]["metric_change"], -4 / 3)
+        self.assertTrue(rows[regression["id"]]["improved"])
+        self.assertIsNone(rows[regression["id"]]["decision"])
+        self.assertEqual(len(rows[classification["id"]]["metric_history"]), 2)
+
+        self.store.set_sample_review(classification["id"], "case-4", "needs_review", "Review again")
+        stale = {item["id"]: item for item in self.store.portfolio_overview()}
+        self.assertFalse(stale[classification["id"]]["decision"]["current"])
+
+        handler_type = _handler_class(self.root / "unused.json", [], None, None, self.store)
+        route = handler_type.__new__(handler_type)
+        route.path = "/api/projects/overview"
+        route.wfile = BytesIO()
+        route.send_response = MagicMock()
+        route.send_header = MagicMock()
+        route.end_headers = MagicMock()
+        route.do_GET()
+        route.send_response.assert_called_once_with(200)
+        self.assertEqual(len(json.loads(route.wfile.getvalue())["projects"]), 2)
+
+        decision_file = self.root / regression["id"] / "candidate_decisions.json"
+        decision_file.write_text("invalid json", encoding="utf-8")
+        resilient = {item["id"]: item for item in self.store.portfolio_overview()}
+        self.assertEqual(len(resilient), 2)
+        self.assertTrue(resilient[regression["id"]]["decision_error"])
+        self.assertFalse(resilient[classification["id"]]["decision_error"])
+
     def test_create_add_and_compare_survive_restart(self):
         baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
         candidate = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)

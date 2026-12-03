@@ -15,7 +15,17 @@
   const versionForm = document.querySelector("#add-version-form");
   const newModelInput = document.querySelector("#project-new-models");
   const newModelOrder = document.querySelector("#project-new-model-order");
+  const portfolioList = document.querySelector("#project-portfolio-list");
+  const portfolioStats = document.querySelector("#project-portfolio-stats");
+  const portfolioSearch = document.querySelector("#project-portfolio-search");
+  const portfolioTask = document.querySelector("#project-portfolio-task");
+  const portfolioDecision = document.querySelector("#project-portfolio-decision");
+  const portfolioSort = document.querySelector("#project-portfolio-sort");
+  const portfolioExport = document.querySelector("#project-portfolio-export");
+  const portfolioRefresh = document.querySelector("#project-portfolio-refresh");
   let selected = null;
+  let portfolioProjects = [];
+  let portfolioRequest = 0;
   let historicalFiles = [];
   let newModelFiles = [];
   let decisionEvents = new AbortController();
@@ -37,6 +47,116 @@
   function metric(version, task) {
     const result = task === "regression" ? version.metrics.mae : version.metrics.accuracy * 100;
     return task === "regression" ? `MAE ${result.toFixed(3)}` : `Accuracy ${result.toFixed(1)}%`;
+  }
+
+  function portfolioDecisionKey(project) {
+    if (project.decision_error) return "unavailable";
+    if (!project.decision) return "none";
+    return project.decision.current ? project.decision.status : "stale";
+  }
+
+  function portfolioMetric(project, value) {
+    return project.task === "classification" ? `${(value * 100).toFixed(1)}%` : `MAE ${value.toFixed(3)}`;
+  }
+
+  function portfolioTrend(project) {
+    const points = project.metric_history;
+    if (points.length < 2) return node("span", "table-note", "Add another version to see a trend.");
+    const values = points.map((point) => point.value);
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    const span = max - min || 1;
+    const width = 240;
+    const height = 54;
+    const coordinates = values.map((value, index) => {
+      const x = 7 + index * (width - 14) / (values.length - 1);
+      const y = 7 + (project.task === "regression" ? (value - min) : (max - value)) * (height - 14) / span;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", `${project.metric_name === "accuracy" ? "Accuracy" : "MAE"} across ${points.length} saved versions`);
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    line.setAttribute("points", coordinates.join(" "));
+    line.setAttribute("fill", "none");
+    line.setAttribute("stroke", "#248567");
+    line.setAttribute("stroke-width", "3");
+    line.setAttribute("stroke-linecap", "round");
+    line.setAttribute("stroke-linejoin", "round");
+    svg.append(line);
+    return svg;
+  }
+
+  function visiblePortfolioProjects() {
+    const query = portfolioSearch.value.trim().toLocaleLowerCase();
+    const result = portfolioProjects.filter((project) =>
+      (!query || [project.name, project.dataset, project.latest_filename].some((value) => value.toLocaleLowerCase().includes(query))) &&
+      (!portfolioTask.value || project.task === portfolioTask.value) &&
+      (!portfolioDecision.value || portfolioDecisionKey(project) === portfolioDecision.value));
+    if (portfolioSort.value === "name") result.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    else if (portfolioSort.value === "versions") result.sort((a, b) => b.version_count - a.version_count || b.latest_at.localeCompare(a.latest_at));
+    else result.sort((a, b) => (portfolioSort.value === "oldest" ? a.latest_at.localeCompare(b.latest_at) : b.latest_at.localeCompare(a.latest_at)) || a.id.localeCompare(b.id));
+    return result;
+  }
+
+  function renderPortfolio() {
+    const projects = visiblePortfolioProjects();
+    const needingAttention = portfolioProjects.filter((project) => ["stale", "needs_work", "none", "unavailable"].includes(portfolioDecisionKey(project))).length;
+    portfolioStats.replaceChildren();
+    [[portfolioProjects.length, "Saved projects"], [portfolioProjects.reduce((sum, project) => sum + project.version_count, 0), "Saved versions"],
+      [needingAttention, "Latest versions needing review"]].forEach(([value, label]) => {
+      const tile = node("div", "project-portfolio-stat");
+      tile.append(node("strong", "", String(value)), node("span", "", label));
+      portfolioStats.append(tile);
+    });
+    portfolioList.replaceChildren();
+    if (!projects.length) {
+      portfolioList.append(node("p", "table-note", portfolioProjects.length ? "No projects match these filters." : "No saved projects yet. Create one below to start a version timeline."));
+      return;
+    }
+    for (const project of projects) {
+      const card = node("article", "project-portfolio-card");
+      const header = node("div", "project-portfolio-card-header");
+      header.append(node("strong", "", project.name), node("span", "project-portfolio-task", project.task));
+      card.append(header);
+      card.append(node("p", "project-portfolio-meta", `${project.dataset} · ${project.sample_count} fixed samples · ${project.version_count} saved versions`));
+      const pair = node("p", "project-portfolio-pair");
+      pair.append(node("span", "", `Baseline V${project.baseline_version} ${portfolioMetric(project, project.baseline_metric)}`),
+        node("span", "", "→"), node("strong", "", `Latest V${project.latest_version} ${portfolioMetric(project, project.latest_metric)}`));
+      card.append(pair);
+      if (project.version_count > 1) {
+        const change = project.task === "classification" ? project.metric_change * 100 : project.metric_change;
+        const suffix = project.task === "classification" ? " pp accuracy" : " MAE (lower is better)";
+        card.append(node("p", project.improved ? "project-gain" : change === 0 ? "table-note" : "project-loss",
+          `${change > 0 ? "+" : ""}${change.toFixed(project.task === "classification" ? 1 : 3)}${suffix} from saved baseline`));
+      }
+      card.append(portfolioTrend(project));
+      const decisionKey = portfolioDecisionKey(project);
+      const decisionText = { none: "No decision for latest version", stale: "Decision needs recheck", approved: "Latest approved", needs_work: "Latest needs work", deferred: "Latest deferred", unavailable: "Decision file needs attention" }[decisionKey];
+      card.append(node("span", `project-portfolio-decision project-portfolio-${decisionKey.replaceAll("_", "-")}`, decisionText));
+      card.append(node("p", "project-portfolio-meta", `Latest: ${project.latest_filename} · ${new Date(project.latest_at).toLocaleString()}`));
+      const open = node("button", "secondary-action", "Open timeline →");
+      open.type = "button";
+      open.addEventListener("click", async () => {
+        picker.value = project.id;
+        try {
+          renderProject(await request(`/api/projects/${encodeURIComponent(project.id)}`));
+          detail.scrollIntoView({ behavior: "smooth", block: "start" });
+        } catch (error) { message.textContent = error.message; }
+      });
+      card.append(open);
+      portfolioList.append(card);
+    }
+  }
+
+  async function refreshPortfolio() {
+    const requestId = ++portfolioRequest;
+    const { projects } = await request("/api/projects/overview");
+    if (requestId !== portfolioRequest) return;
+    portfolioProjects = projects;
+    portfolioExport.disabled = !projects.length;
+    renderPortfolio();
   }
 
   function decisionBadgeClass(item) {
@@ -346,6 +466,7 @@
 
   async function refresh(preferred) {
     const { projects } = await request("/api/projects");
+    refreshPortfolio().catch((error) => { portfolioList.replaceChildren(node("p", "project-loss", error.message)); });
     const wanted = preferred || picker.value;
     picker.replaceChildren(node("option", "", "Choose a project"));
     picker.firstChild.value = "";
@@ -1281,6 +1402,7 @@
           const updated = await request(`/api/projects/${project.id}/candidate-decisions`, { method: "POST", body: new FormData(form) });
           show(updated);
           loadDecisionBadges(project.id);
+          refreshPortfolio().catch(() => {});
           comparison.dispatchEvent(new CustomEvent("project-decision-updated", { detail: project.id }));
         } catch (error) {
           feedback.textContent = error.message;
@@ -2075,6 +2197,29 @@
     if (!picker.value) { selected = null; detail.hidden = true; return; }
     try { renderProject(await request(`/api/projects/${picker.value}`)); }
     catch (error) { message.textContent = error.message; }
+  });
+  [portfolioSearch, portfolioTask, portfolioDecision, portfolioSort].forEach((control) =>
+    control.addEventListener(control === portfolioSearch ? "input" : "change", renderPortfolio));
+  portfolioRefresh.addEventListener("click", () => {
+    portfolioList.replaceChildren(node("p", "table-note", "Refreshing saved projects…"));
+    refreshPortfolio().catch((error) => { portfolioList.replaceChildren(node("p", "project-loss", error.message)); });
+  });
+  portfolioExport.addEventListener("click", () => {
+    const headers = ["Project", "Task", "Dataset", "Samples", "Saved versions", "Baseline version", "Latest version", "Latest model", "Latest saved at", "Metric", "Baseline metric", "Latest metric", "Metric change", "Latest decision", "Decision current"];
+    const csvCell = (value) => {
+      const raw = String(value ?? "");
+      const safe = /^[=+@-]/.test(raw.trimStart()) && !/^-?\d+(\.\d+)?$/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replaceAll('"', '""')}"`;
+    };
+    const rows = visiblePortfolioProjects().map((project) => [project.name, project.task, project.dataset, project.sample_count,
+      project.version_count, project.baseline_version, project.latest_version, project.latest_filename, project.latest_at,
+      project.metric_name, project.baseline_metric, project.latest_metric, project.metric_change,
+      project.decision_error ? "unavailable" : project.decision?.status || "", project.decision ? project.decision.current : ""]);
+    const csv = [headers, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
+    const url = URL.createObjectURL(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" }));
+    const link = node("a"); link.href = url; link.download = "project-overview.csv";
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
   exportButton.addEventListener("click", () => {
     if (!selected) return;

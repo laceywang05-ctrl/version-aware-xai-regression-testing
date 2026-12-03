@@ -241,6 +241,15 @@ original model files as versions in a new project if available. Saved projects
 contain trusted serialized models and possibly sensitive datasets, so keep the
 local `artifacts/projects` directory private. This local feature is not an
 authenticated public upload service.
+The Project overview shows one compact card per saved project, including its
+latest model, a metric trend, and whether the latest human decision is current.
+Use its search, task and decision filters, and sort controls to find a project;
+**Open timeline** selects it. **Refresh overview** reloads evidence after edits,
+and **Download overview CSV** exports the currently visible cards. The overview
+does not load model files or score predictions again. Accuracy changes use
+percentage points; regression MAE changes use the dataset's target units.
+Metrics from different projects are descriptive and should not be ranked against
+each other when their fixed evaluation datasets differ.
 
 The server also exposes an initial `POST /api/regression/compare` endpoint for
 two trusted `.joblib` regressors. It returns MAE, RMSE, R², paired improvement

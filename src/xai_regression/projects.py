@@ -229,6 +229,58 @@ class ProjectStore:
                 continue
         return sorted(projects, key=lambda item: item["created_at"])
 
+    def portfolio_overview(self) -> list[dict]:
+        """Summarise saved projects without loading models or rerunning predictions."""
+        rows = []
+        for metadata in self.list_projects():
+            versions = metadata["versions"]
+            if not versions:
+                continue
+            latest = versions[-1]
+            baseline_number = int(metadata.get("baseline_version", 1))
+            baseline = versions[baseline_number - 1]
+            metric_name = "mae" if metadata["task"] == "regression" else "accuracy"
+            baseline_value = baseline["metrics"][metric_name]
+            latest_value = latest["metrics"][metric_name]
+            directory = self._directory(metadata["id"])
+            decision_error = False
+            try:
+                events = self._decision_events(directory, len(versions))
+            except (OSError, ValueError, json.JSONDecodeError):
+                events = []
+                decision_error = True
+            latest_decision = next((event for event in reversed(events)
+                                    if event["candidate_version"] == latest["number"]), None)
+            decision = None
+            if latest_decision:
+                try:
+                    current = (
+                        latest_decision["baseline_version"] == baseline_number
+                        and latest_decision["snapshot"] == self._decision_snapshot(
+                            directory, metadata,
+                            latest_decision["baseline_version"], latest["number"])
+                    )
+                except (OSError, ValueError, KeyError):
+                    current = False
+                    decision_error = True
+                decision = {"status": latest_decision["status"], "current": current,
+                            "created_at": latest_decision["created_at"],
+                            "baseline_version": latest_decision["baseline_version"]}
+            rows.append({
+                "id": metadata["id"], "name": metadata["name"], "task": metadata["task"],
+                "sample_count": metadata["sample_count"], "dataset": metadata["dataset"]["filename"],
+                "version_count": len(versions), "baseline_version": baseline_number,
+                "latest_version": latest["number"], "latest_filename": latest["filename"],
+                "latest_at": latest["created_at"], "metric_name": metric_name,
+                "baseline_metric": baseline_value, "latest_metric": latest_value,
+                "metric_change": latest_value - baseline_value,
+                "improved": latest_value > baseline_value if metric_name == "accuracy" else latest_value < baseline_value,
+                "metric_history": [{"version": version["number"], "value": version["metrics"][metric_name]}
+                                   for version in versions],
+                "decision": decision, "decision_error": decision_error,
+            })
+        return rows
+
     def get_project(self, project_id: str) -> dict:
         return self._read(self._directory(project_id))
 
