@@ -1213,6 +1213,69 @@
     load();
   }
 
+  function renderCandidateDecisions(container, project) {
+    container.replaceChildren(node("p", "table-note", "Loading saved human decisions…"));
+    const show = (result) => {
+      container.replaceChildren();
+      const heading = node("h5", "", "Human release decision");
+      container.append(heading);
+      if (result.latest) {
+        const latest = result.latest;
+        const status = latest.status.replaceAll("_", " ");
+        const summary = node("div", `project-decision-summary ${latest.current ? "project-decision-current" : "project-decision-stale"}`);
+        summary.append(node("strong", "", `${status} · V${latest.candidate_version} against V${latest.baseline_version}`),
+          node("span", "", latest.current ? "Current for this model pair and review notes" : "Needs recheck: the candidate, baseline, or sample reviews changed"),
+          node("p", "", latest.note));
+        container.append(summary);
+      } else {
+        container.append(node("p", "table-note", "No human decision has been recorded for this project."));
+      }
+      const form = node("form", "project-decision-form");
+      const statusLabel = node("label", "", "Decision");
+      const statusSelect = node("select"); statusSelect.name = "status";
+      [["deferred", "Defer"], ["needs_work", "Needs work"], ["approved", "Approve for this local review"]].forEach(([value, label]) => {
+        const option = node("option", "", label); option.value = value; statusSelect.append(option);
+      });
+      statusLabel.append(statusSelect);
+      const noteLabel = node("label", "", "Reason or next action");
+      const note = node("textarea"); note.name = "note"; note.required = true; note.maxLength = 500; note.rows = 3;
+      note.placeholder = "Record what was checked and any remaining work";
+      noteLabel.append(note);
+      const save = node("button", "secondary-action", "Save human decision"); save.type = "submit";
+      const feedback = node("p", "table-note"); feedback.setAttribute("role", "status");
+      form.append(statusLabel, noteLabel, save, feedback);
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        save.disabled = true;
+        feedback.textContent = "Saving…";
+        try {
+          const updated = await request(`/api/projects/${project.id}/candidate-decisions`, { method: "POST", body: new FormData(form) });
+          show(updated);
+        } catch (error) {
+          feedback.textContent = error.message;
+          save.disabled = false;
+        }
+      });
+      container.append(form);
+      if (result.history.length) {
+        const history = node("details", "project-decision-history");
+        history.append(node("summary", "", `Decision history (${result.total} saved; showing latest ${result.history.length})`));
+        const list = node("ol");
+        result.history.forEach((event) => {
+          const item = node("li");
+          item.append(node("strong", "", `${event.status.replaceAll("_", " ")} · V${event.candidate_version} vs V${event.baseline_version}`),
+            node("span", "", ` ${new Date(event.created_at).toLocaleString()} · ${event.current ? "current" : "superseded"}`),
+            node("p", "", event.note));
+          list.append(item);
+        });
+        history.append(list); container.append(history);
+      }
+      container.append(node("p", "table-note", "This is a saved human judgement for the local project, not an automatic release gate."));
+    };
+    request(`/api/projects/${project.id}/candidate-decisions`).then(show)
+      .catch((error) => container.replaceChildren(node("p", "project-loss", `Could not load decisions: ${error.message}`)));
+  }
+
   function renderCandidateCheck(container, project, inspectSample) {
     container.replaceChildren(node("p", "table-note", "Loading the latest saved comparison…"));
     request(`/api/projects/${project.id}/candidate-check`).then((result) => {
@@ -1298,6 +1361,9 @@
       refresh.addEventListener("click", () => renderCandidateCheck(container, project, inspectSample));
       actions.append(download, refresh);
       container.append(actions, node("p", "table-note", result.interpretation));
+      const decisions = node("section", "project-candidate-section project-decisions");
+      container.append(decisions);
+      renderCandidateDecisions(decisions, project);
     }).catch((error) => container.replaceChildren(node("p", "project-loss", `Could not load candidate check: ${error.message}`)));
   }
 

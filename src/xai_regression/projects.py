@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import csv
+import hashlib
 import re
 import threading
 from collections import Counter
@@ -37,6 +38,9 @@ MAX_PROJECT_ARCHIVE_BYTES = 200 * 1024 * 1024
 REVIEW_STATUSES = ("unreviewed", "needs_review", "investigating", "resolved", "accepted_risk")
 MAX_REVIEW_NOTES = 10000
 MAX_REVIEW_FILE_BYTES = 8 * 1024 * 1024
+DECISION_STATUSES = ("approved", "needs_work", "deferred")
+MAX_DECISION_EVENTS = 1000
+MAX_DECISION_FILE_BYTES = 1024 * 1024
 
 
 def _review_rows(records: list[list[dict]], baseline: int, target: int) -> tuple[dict, list[dict]]:
@@ -211,7 +215,7 @@ class ProjectStore:
         return json.loads((directory / "project.json").read_text(encoding="utf-8"))
 
     @staticmethod
-    def _write(path: Path, value: dict) -> None:
+    def _write(path: Path, value: object) -> None:
         temporary = path.with_suffix(".tmp")
         temporary.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
         temporary.replace(path)
@@ -283,6 +287,8 @@ class ProjectStore:
             names = ["project.json", "dataset.csv", "manifest.json"]
             if (directory / "review_notes.json").is_file():
                 names.append("review_notes.json")
+            if (directory / "candidate_decisions.json").is_file():
+                names.append("candidate_decisions.json")
             if (directory / "images.zip").is_file():
                 names.append("images.zip")
             for version in metadata["versions"]:
@@ -317,6 +323,8 @@ class ProjectStore:
                 expected = {"project.json", "dataset.csv", "manifest.json"}
                 if "review_notes.json" in names:
                     expected.add("review_notes.json")
+                if "candidate_decisions.json" in names:
+                    expected.add("candidate_decisions.json")
                 if "images.zip" in names:
                     expected.add("images.zip")
                 for index, version in enumerate(versions, start=1):
@@ -338,6 +346,11 @@ class ProjectStore:
                     if len(review_payload) > MAX_REVIEW_FILE_BYTES:
                         raise ValueError("Project review notes exceed the 8 MB limit.")
                     self._validate_review_notes(json.loads(review_payload), set(ids), len(versions))
+                if "candidate_decisions.json" in names:
+                    decision_payload = archive.read("candidate_decisions.json")
+                    if len(decision_payload) > MAX_DECISION_FILE_BYTES:
+                        raise ValueError("Project decisions exceed the 1 MB limit.")
+                    self._validate_decisions(json.loads(decision_payload), len(versions))
                 for index, version in enumerate(versions, start=1):
                     model = archive.read(f"v{index}.joblib")
                     if artifact_fingerprint(version["fingerprint"]["filename"], model) != version["fingerprint"]:
@@ -804,6 +817,88 @@ class ProjectStore:
                             "unresolved_examples": unresolved[:20], "changed_count": len(changed),
                             "changed_examples": changed[:20]},
                 "interpretation": "Descriptive evidence on saved labelled samples; human review is required before release."}
+
+    @staticmethod
+    def _validate_decisions(events: object, version_count: int) -> list[dict]:
+        if not isinstance(events, list) or len(events) > MAX_DECISION_EVENTS:
+            raise ValueError("Project decisions have an invalid format or count.")
+        for event in events:
+            if not isinstance(event, dict) or event.get("status") not in DECISION_STATUSES:
+                raise ValueError("Project decision has an invalid status.")
+            if type(event.get("baseline_version")) is not int or type(event.get("candidate_version")) is not int or not 1 <= event["baseline_version"] < event["candidate_version"] <= version_count:
+                raise ValueError("Project decision references invalid versions.")
+            if not isinstance(event.get("note"), str) or not 1 <= len(event["note"]) <= 500 or any(ord(char) < 32 for char in event["note"]):
+                raise ValueError("Project decision has an invalid note.")
+            if not isinstance(event.get("created_at"), str) or not isinstance(event.get("snapshot"), str) or not re.fullmatch(r"[0-9a-f]{64}", event["snapshot"]):
+                raise ValueError("Project decision has an invalid snapshot.")
+        return events
+
+    def _decision_snapshot(self, directory: Path, metadata: dict) -> str:
+        baseline_number = int(metadata.get("baseline_version", 1))
+        candidate_number = len(metadata["versions"])
+        review_path = directory / "review_notes.json"
+        payload = {
+            "baseline_version": baseline_number,
+            "candidate_version": candidate_number,
+            "baseline_model": metadata["versions"][baseline_number - 1]["fingerprint"],
+            "candidate_model": metadata["versions"][-1]["fingerprint"],
+            "baseline_metrics": metadata["versions"][baseline_number - 1]["metrics"],
+            "candidate_metrics": metadata["versions"][-1]["metrics"],
+            "baseline_classes": metadata["versions"][baseline_number - 1].get("class_metrics"),
+            "candidate_classes": metadata["versions"][-1].get("class_metrics"),
+            "dataset": metadata["dataset"],
+            "baseline_predictions": hashlib.sha256((directory / f"v{baseline_number}_predictions.json").read_bytes()).hexdigest(),
+            "candidate_predictions": hashlib.sha256((directory / f"v{candidate_number}_predictions.json").read_bytes()).hexdigest(),
+            "reviews": hashlib.sha256(review_path.read_bytes() if review_path.is_file() else b"").hexdigest(),
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+    def candidate_decisions(self, project_id: str) -> dict:
+        directory = self._directory(project_id)
+        metadata = self._read(directory)
+        if len(metadata["versions"]) < 2:
+            raise ValueError("Add a second version before reviewing a candidate.")
+        path = directory / "candidate_decisions.json"
+        if path.is_file() and path.stat().st_size > MAX_DECISION_FILE_BYTES:
+            raise ValueError("Project decisions exceed the 1 MB limit.")
+        events = self._validate_decisions(json.loads(path.read_text(encoding="utf-8")) if path.is_file() else [], len(metadata["versions"]))
+        snapshot = self._decision_snapshot(directory, metadata)
+        latest = events[-1] if events else None
+        return {"latest": {**latest, "current": latest["snapshot"] == snapshot} if latest else None,
+                "history": [{**event, "current": event["snapshot"] == snapshot} for event in reversed(events[-20:])],
+                "total": len(events), "baseline_version": int(metadata.get("baseline_version", 1)),
+                "candidate_version": len(metadata["versions"])}
+
+    def record_candidate_decision(self, project_id: str, status: str, note: str) -> dict:
+        if status not in DECISION_STATUSES:
+            raise ValueError("Choose a valid candidate decision.")
+        if not isinstance(note, str):
+            raise ValueError("Decision note must be text.")
+        note = note.strip()
+        if not 1 <= len(note) <= 500 or any(ord(char) < 32 for char in note):
+            raise ValueError("Decision note must contain 1–500 printable characters.")
+        with self._lock:
+            check = self.candidate_check(project_id)
+            directory = self._directory(project_id)
+            metadata = self._read(directory)
+            path = directory / "candidate_decisions.json"
+            if path.is_file() and path.stat().st_size > MAX_DECISION_FILE_BYTES:
+                raise ValueError("Project decisions exceed the 1 MB limit.")
+            events = self._validate_decisions(json.loads(path.read_text(encoding="utf-8")) if path.is_file() else [], len(metadata["versions"]))
+            if len(events) >= MAX_DECISION_EVENTS:
+                raise ValueError("Project decision history has reached its 1,000-event limit.")
+            events.append({"status": status, "note": note, "created_at": datetime.now(timezone.utc).isoformat(),
+                           "baseline_version": check["baseline"]["number"], "candidate_version": check["candidate"]["number"],
+                           "snapshot": self._decision_snapshot(directory, metadata),
+                           "metric": check["metric"], "improved": check["samples"]["improved"],
+                           "regressed": check["samples"]["regressed"],
+                           "unresolved_reviews": check["reviews"]["unresolved_count"],
+                           "changed_reviews": check["reviews"]["changed_count"]})
+            encoded = json.dumps(events, ensure_ascii=False).encode("utf-8")
+            if len(encoded) > MAX_DECISION_FILE_BYTES:
+                raise ValueError("Project decisions exceed the 1 MB limit.")
+            self._write(path, events)
+        return self.candidate_decisions(project_id)
 
     def _review_data(self, project_id: str, category: str | None = None, class_label: str | None = None) -> tuple[dict, dict, list[dict]]:
         metadata = self.get_project(project_id)

@@ -190,6 +190,13 @@ The endpoint is `GET /api/projects/{id}/candidate-check`. It runs no models,
 uses the project's fixed labelled dataset, and never decides whether a model
 may be released. The person responsible for the project must interpret the
 results and any review notes.
+The same panel lets that person save an **Approve**, **Needs work**, or **Defer**
+decision with a required reason. The latest decision and up to 20 history
+entries are visible. Decisions are local human notes, not an automatic release
+gate. If the baseline, latest model, or saved sample reviews change, the
+previous decision is marked **Needs recheck**. Decisions are included in the
+complete project backup. The API is `GET/POST
+/api/projects/{id}/candidate-decisions` (POST fields: `status`, `note`).
 Use **Inspect Vn** beside any earlier version to see that specific pair's
 class accuracy changes and changed predictions (or absolute-error changes for
 regression). To inspect two historical versions, choose the earlier and later
