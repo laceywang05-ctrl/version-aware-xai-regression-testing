@@ -192,6 +192,9 @@ def _handler_class(
             elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "sample-review":
                 project_id = segments[2]
                 project_operation = "sample-review"
+            elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "candidate-decisions":
+                project_id = segments[2]
+                project_operation = "candidate-decisions"
             if route not in {
                 CLASSIFICATION_COMPARE_ROUTE,
                 CLASSIFICATION_EXPLANATION_ROUTE,
@@ -249,6 +252,16 @@ def _handler_class(
                     except UnicodeDecodeError as error:
                         raise ValueError("Review fields have invalid encoding.") from error
                     self._send_json(200, project_store.set_sample_review(project_id, sample_id, status, note))
+                    return
+                if project_operation == "candidate-decisions":
+                    if not {"status", "note"} <= fields.keys():
+                        raise ValueError("Choose a decision and provide a note.")
+                    try:
+                        status = fields["status"][1].decode("utf-8")
+                        note = fields["note"][1].decode("utf-8")
+                    except UnicodeDecodeError as error:
+                        raise ValueError("Decision fields have invalid encoding.") from error
+                    self._send_json(200, project_store.record_candidate_decision(project_id, status, note))
                     return
                 if project_operation == "create":
                     required = {"name", "task", "dataset", "manifest", "model"}
@@ -376,6 +389,10 @@ def _handler_class(
                     elif len(segments) == 4 and segments[3] == "compare":
                         requested = parse_qs(parsed.query).get("version", [None])[0]
                         result = project_store.compare(segments[2], int(requested) if requested else None)
+                    elif len(segments) == 4 and segments[3] == "candidate-check":
+                        result = project_store.candidate_check(segments[2])
+                    elif len(segments) == 4 and segments[3] == "candidate-decisions":
+                        result = project_store.candidate_decisions(segments[2])
                     elif len(segments) == 4 and segments[3] == "explanations":
                         result = project_store.explanation_timeline(segments[2])
                     elif len(segments) == 4 and segments[3] == "pair":

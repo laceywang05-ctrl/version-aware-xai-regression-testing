@@ -252,6 +252,16 @@ An expandable step-by-step view compares each version with the one immediately
 before it, so the effect of each new upload is visible separately.
 The saved baseline and latest version appear first in a concise result summary
 and are preselected for detailed pair review.
+Expand **Check latest Vn against the saved baseline before release** to see
+the overall metric change, class regressions where applicable, sample
+regressions, and human review items in one downloadable JSON check. This is
+descriptive evidence on the saved evaluation set, not an automatic release
+decision.
+The project owner can record a human **Approve**, **Needs work**, or **Defer**
+decision with a reason in that panel. Decisions stay in the local project and
+its backup. A changed baseline, newest model, or sample review marks the last
+decision as needing recheck; no decision automatically blocks or releases a
+model.
 Use **Download timeline summary** to save an aggregate, readable record of
 version metrics, notes, and latest-versus-history changes without model files
 or individual sample rows.
