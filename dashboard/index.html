@@ -9,7 +9,7 @@
     />
     <title>XAI Regression Monitor</title>
     <link rel="stylesheet" href="styles.css?v=20261116-1" />
-    <link rel="stylesheet" href="projects.css?v=20261203-6" />
+    <link rel="stylesheet" href="projects.css?v=20261203-7" />
   </head>
   <body>
     <header class="site-header">
@@ -263,6 +263,15 @@
             <div class="project-portfolio-controls"><label>Find project<input id="project-portfolio-search" type="search" placeholder="Name, dataset, or model" /></label><label>Status<select id="project-portfolio-status"><option value="active">Active projects</option><option value="attention">Needs attention</option><option value="archived">Archived projects</option><option value="all">All projects</option></select></label><label>Task<select id="project-portfolio-task"><option value="">All tasks</option><option value="classification">Classification</option><option value="regression">Regression</option></select></label><label>Latest decision<select id="project-portfolio-decision"><option value="">All decisions</option><option value="approved">Approved</option><option value="needs_work">Needs work</option><option value="deferred">Deferred</option><option value="stale">Needs recheck</option><option value="none">No decision</option><option value="unavailable">Decision unavailable</option></select></label><label>Sort<select id="project-portfolio-sort"><option value="recent">Latest saved first</option><option value="attention">Attention first</option><option value="name">Project name</option><option value="versions">Most versions</option><option value="oldest">Oldest update first</option></select></label></div>
             <div id="project-portfolio-list" class="project-portfolio-list" aria-live="polite"><p class="table-note">Loading saved projects…</p></div>
           </section>
+          <details id="project-review-board" class="project-review-board">
+            <summary>Review latest candidates across projects</summary>
+            <div class="project-review-board-body">
+              <div class="project-portfolio-heading"><div><h3>Candidate review board</h3><p>Inspect saved baseline comparisons and outstanding reviews in one place. Values are comparable only within each project.</p></div><div class="project-portfolio-actions"><button id="project-board-refresh" type="button" class="secondary-action">Refresh review board</button><button id="project-board-export" type="button" class="secondary-action" disabled>Download filtered CSV</button></div></div>
+              <div class="project-review-board-controls"><label>Find project<input id="project-board-search" type="search" placeholder="Project or latest model" /></label><label>Show<select id="project-board-status"><option value="active">All active</option><option value="attention">Needs attention</option><option value="archived">Archived</option><option value="all">All projects</option></select></label><label>Task<select id="project-board-task"><option value="">All tasks</option><option value="classification">Classification</option><option value="regression">Regression</option></select></label></div>
+              <p id="project-board-status-message" class="table-note" role="status" aria-live="polite">Open this panel to load saved candidate evidence.</p>
+              <div id="project-board-list" class="project-review-board-list" aria-live="polite"></div>
+            </div>
+          </details>
           <details class="project-create-panel"><summary>Restore a project backup</summary>
             <form id="import-project-form" class="project-form">
               <label>Project backup (.zip)<input name="archive" type="file" accept=".zip" required /></label>
@@ -846,6 +855,6 @@
       <span>Local processing · Saved projects remain on this computer</span>
     </footer>
     <script src="app.js?v=20261116-1" defer></script>
-    <script src="projects.js?v=20261203-6" defer></script>
+    <script src="projects.js?v=20261203-7" defer></script>
   </body>
 </html>

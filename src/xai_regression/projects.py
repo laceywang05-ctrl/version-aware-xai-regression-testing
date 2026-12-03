@@ -324,6 +324,50 @@ class ProjectStore:
             })
         return rows
 
+    def review_board(self) -> list[dict]:
+        """Combine saved candidate evidence across projects, isolating damaged projects.
+
+        This reads saved predictions and review notes. It never deserializes a
+        model or treats a descriptive change as an automatic release decision.
+        """
+        board = []
+        for project in self.portfolio_overview():
+            row = {
+                "id": project["id"], "name": project["name"], "task": project["task"],
+                "archived": project["archived"], "sample_count": project["sample_count"],
+                "version_count": project["version_count"], "baseline_version": project["baseline_version"],
+                "latest_version": project["latest_version"], "latest_filename": project["latest_filename"],
+                "latest_at": project["latest_at"], "decision": project["decision"],
+                "decision_error": project["decision_error"], "open_reviews": project["open_reviews"],
+                "review_error": project["review_error"], "needs_attention": project["needs_attention"],
+                "metric_name": project["metric_name"], "baseline_metric": project["baseline_metric"],
+                "latest_metric": project["latest_metric"], "metric_change": project["metric_change"],
+                "candidate": None, "error": None,
+            }
+            if project["version_count"] > 1:
+                try:
+                    report = self.candidate_check(project["id"])
+                    versions = self.get_project(project["id"])["versions"]
+                    previous = versions[-2]
+                    metric_name = row["metric_name"]
+                    weakest = min(report["classes"], key=lambda item: (item["candidate_accuracy"], item["label"])) if report["classes"] else None
+                    row["candidate"] = {
+                        "improved": report["samples"]["improved"],
+                        "regressed": report["samples"]["regressed"],
+                        "unchanged": report["samples"]["unchanged"],
+                        "previous_version": previous["number"],
+                        "previous_metric": previous["metrics"][metric_name],
+                        "change_from_previous": row["latest_metric"] - previous["metrics"][metric_name],
+                        "changed_reviews": report["reviews"]["changed_count"],
+                        "weakest_class": {"label": weakest["label"], "accuracy": weakest["candidate_accuracy"],
+                                          "count": weakest["count"]} if weakest else None,
+                    }
+                except (OSError, ValueError, KeyError, TypeError, IndexError, json.JSONDecodeError) as error:
+                    row["error"] = str(error)
+                    row["needs_attention"] = not row["archived"]
+            board.append(row)
+        return board
+
     def get_project(self, project_id: str) -> dict:
         return self._read(self._directory(project_id))
 
