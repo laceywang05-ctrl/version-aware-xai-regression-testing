@@ -19,10 +19,12 @@
   const portfolioStats = document.querySelector("#project-portfolio-stats");
   const portfolioSearch = document.querySelector("#project-portfolio-search");
   const portfolioTask = document.querySelector("#project-portfolio-task");
+  const portfolioStatus = document.querySelector("#project-portfolio-status");
   const portfolioDecision = document.querySelector("#project-portfolio-decision");
   const portfolioSort = document.querySelector("#project-portfolio-sort");
   const portfolioExport = document.querySelector("#project-portfolio-export");
   const portfolioRefresh = document.querySelector("#project-portfolio-refresh");
+  const archivedNote = document.querySelector("#project-archived-note");
   let selected = null;
   let portfolioProjects = [];
   let portfolioRequest = 0;
@@ -92,20 +94,26 @@
     const query = portfolioSearch.value.trim().toLocaleLowerCase();
     const result = portfolioProjects.filter((project) =>
       (!query || [project.name, project.dataset, project.latest_filename].some((value) => value.toLocaleLowerCase().includes(query))) &&
+      (portfolioStatus.value === "all" || portfolioStatus.value === "archived" && project.archived ||
+        portfolioStatus.value === "active" && !project.archived ||
+        portfolioStatus.value === "attention" && project.needs_attention) &&
       (!portfolioTask.value || project.task === portfolioTask.value) &&
       (!portfolioDecision.value || portfolioDecisionKey(project) === portfolioDecision.value));
     if (portfolioSort.value === "name") result.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     else if (portfolioSort.value === "versions") result.sort((a, b) => b.version_count - a.version_count || b.latest_at.localeCompare(a.latest_at));
+    else if (portfolioSort.value === "attention") result.sort((a, b) => Number(b.needs_attention) - Number(a.needs_attention) || b.open_reviews - a.open_reviews || b.latest_at.localeCompare(a.latest_at));
     else result.sort((a, b) => (portfolioSort.value === "oldest" ? a.latest_at.localeCompare(b.latest_at) : b.latest_at.localeCompare(a.latest_at)) || a.id.localeCompare(b.id));
     return result;
   }
 
   function renderPortfolio() {
     const projects = visiblePortfolioProjects();
-    const needingAttention = portfolioProjects.filter((project) => ["stale", "needs_work", "none", "unavailable"].includes(portfolioDecisionKey(project))).length;
+    const needingAttention = portfolioProjects.filter((project) => project.needs_attention).length;
+    const archivedCount = portfolioProjects.filter((project) => project.archived).length;
+    const openReviews = portfolioProjects.filter((project) => !project.archived).reduce((total, project) => total + project.open_reviews, 0);
     portfolioStats.replaceChildren();
-    [[portfolioProjects.length, "Saved projects"], [portfolioProjects.reduce((sum, project) => sum + project.version_count, 0), "Saved versions"],
-      [needingAttention, "Latest versions needing review"]].forEach(([value, label]) => {
+    [[portfolioProjects.length - archivedCount, "Active projects"], [archivedCount, "Archived projects"],
+      [needingAttention, "Projects needing attention"], [openReviews, "Open sample reviews"]].forEach(([value, label]) => {
       const tile = node("div", "project-portfolio-stat");
       tile.append(node("strong", "", String(value)), node("span", "", label));
       portfolioStats.append(tile);
@@ -117,8 +125,9 @@
     }
     for (const project of projects) {
       const card = node("article", "project-portfolio-card");
+      if (project.archived) card.classList.add("project-portfolio-archived");
       const header = node("div", "project-portfolio-card-header");
-      header.append(node("strong", "", project.name), node("span", "project-portfolio-task", project.task));
+      header.append(node("strong", "", project.name), node("span", "project-portfolio-task", project.archived ? "Archived" : project.task));
       card.append(header);
       card.append(node("p", "project-portfolio-meta", `${project.dataset} · ${project.sample_count} fixed samples · ${project.version_count} saved versions`));
       const pair = node("p", "project-portfolio-pair");
@@ -135,6 +144,9 @@
       const decisionKey = portfolioDecisionKey(project);
       const decisionText = { none: "No decision for latest version", stale: "Decision needs recheck", approved: "Latest approved", needs_work: "Latest needs work", deferred: "Latest deferred", unavailable: "Decision file needs attention" }[decisionKey];
       card.append(node("span", `project-portfolio-decision project-portfolio-${decisionKey.replaceAll("_", "-")}`, decisionText));
+      if (project.open_reviews) card.append(node("span", "project-portfolio-alert", `${project.open_reviews} open sample review${project.open_reviews === 1 ? "" : "s"}`));
+      if (project.review_error) card.append(node("span", "project-portfolio-alert", "Sample review file needs attention"));
+      if (project.needs_attention && !project.open_reviews && !project.review_error) card.append(node("span", "project-portfolio-alert", "Latest version needs a decision"));
       card.append(node("p", "project-portfolio-meta", `Latest: ${project.latest_filename} · ${new Date(project.latest_at).toLocaleString()}`));
       const open = node("button", "secondary-action", "Open timeline →");
       open.type = "button";
@@ -145,7 +157,39 @@
           detail.scrollIntoView({ behavior: "smooth", block: "start" });
         } catch (error) { message.textContent = error.message; }
       });
-      card.append(open);
+      const actions = node("div", "project-portfolio-card-actions");
+      const rename = node("button", "secondary-action", "Rename");
+      rename.type = "button";
+      const renameForm = node("form", "project-portfolio-rename");
+      const renameInput = node("input"); renameInput.type = "text"; renameInput.maxLength = 100; renameInput.required = true;
+      renameInput.value = project.name; renameInput.setAttribute("aria-label", `New name for ${project.name}`);
+      const renameSave = node("button", "secondary-action", "Save name"); renameSave.type = "submit";
+      const renameCancel = node("button", "secondary-action", "Cancel"); renameCancel.type = "button";
+      renameCancel.addEventListener("click", () => { renameForm.hidden = true; renameInput.value = project.name; });
+      renameForm.append(renameInput, renameSave, renameCancel);
+      renameForm.hidden = true;
+      rename.addEventListener("click", () => { renameForm.hidden = !renameForm.hidden; if (!renameForm.hidden) renameInput.focus(); });
+      renameForm.addEventListener("submit", async (event) => {
+        event.preventDefault(); renameSave.disabled = true;
+        const form = new FormData(); form.append("name", renameInput.value);
+        try { await request(`/api/projects/${encodeURIComponent(project.id)}/rename`, { method: "POST", body: form });
+          await refresh(project.id); message.textContent = "Project name updated.";
+        } catch (error) { message.textContent = error.message; }
+        finally { renameSave.disabled = false; }
+      });
+      const archive = node("button", "secondary-action", project.archived ? "Restore" : "Archive");
+      archive.type = "button";
+      archive.addEventListener("click", async () => {
+        archive.disabled = true;
+        const form = new FormData(); form.append("archived", String(!project.archived));
+        try { await request(`/api/projects/${encodeURIComponent(project.id)}/archive`, { method: "POST", body: form });
+          await refresh(project.id);
+          message.textContent = project.archived ? "Project restored. You can add new versions again." : "Project archived. Its saved evidence remains available.";
+        } catch (error) { message.textContent = error.message; }
+        finally { archive.disabled = false; }
+      });
+      actions.append(open, rename, archive);
+      card.append(actions, renameForm);
       portfolioList.append(card);
     }
   }
@@ -405,6 +449,8 @@
       newModelFiles = [];
     }
     selected = project;
+    archivedNote.hidden = !project.archived;
+    versionForm.hidden = !!project.archived;
     renderFileOrder(newModelFiles, newModelOrder, project.versions.length + 1);
     detail.hidden = false;
     comparison.hidden = true;
@@ -471,7 +517,7 @@
     picker.replaceChildren(node("option", "", "Choose a project"));
     picker.firstChild.value = "";
     for (const project of projects) {
-      const option = node("option", "", `${project.name} (${project.versions.length} versions)`);
+      const option = node("option", "", `${project.name} (${project.versions.length} versions${project.archived ? ", archived" : ""})`);
       option.value = project.id;
       picker.append(option);
     }
@@ -2198,20 +2244,20 @@
     try { renderProject(await request(`/api/projects/${picker.value}`)); }
     catch (error) { message.textContent = error.message; }
   });
-  [portfolioSearch, portfolioTask, portfolioDecision, portfolioSort].forEach((control) =>
+  [portfolioSearch, portfolioStatus, portfolioTask, portfolioDecision, portfolioSort].forEach((control) =>
     control.addEventListener(control === portfolioSearch ? "input" : "change", renderPortfolio));
   portfolioRefresh.addEventListener("click", () => {
     portfolioList.replaceChildren(node("p", "table-note", "Refreshing saved projects…"));
     refreshPortfolio().catch((error) => { portfolioList.replaceChildren(node("p", "project-loss", error.message)); });
   });
   portfolioExport.addEventListener("click", () => {
-    const headers = ["Project", "Task", "Dataset", "Samples", "Saved versions", "Baseline version", "Latest version", "Latest model", "Latest saved at", "Metric", "Baseline metric", "Latest metric", "Metric change", "Latest decision", "Decision current"];
+    const headers = ["Project", "Status", "Needs attention", "Open sample reviews", "Task", "Dataset", "Samples", "Saved versions", "Baseline version", "Latest version", "Latest model", "Latest saved at", "Metric", "Baseline metric", "Latest metric", "Metric change", "Latest decision", "Decision current"];
     const csvCell = (value) => {
       const raw = String(value ?? "");
       const safe = /^[=+@-]/.test(raw.trimStart()) && !/^-?\d+(\.\d+)?$/.test(raw) ? `'${raw}` : raw;
       return `"${safe.replaceAll('"', '""')}"`;
     };
-    const rows = visiblePortfolioProjects().map((project) => [project.name, project.task, project.dataset, project.sample_count,
+    const rows = visiblePortfolioProjects().map((project) => [project.name, project.archived ? "archived" : "active", project.needs_attention, project.open_reviews, project.task, project.dataset, project.sample_count,
       project.version_count, project.baseline_version, project.latest_version, project.latest_filename, project.latest_at,
       project.metric_name, project.baseline_metric, project.latest_metric, project.metric_change,
       project.decision_error ? "unavailable" : project.decision?.status || "", project.decision ? project.decision.current : ""]);

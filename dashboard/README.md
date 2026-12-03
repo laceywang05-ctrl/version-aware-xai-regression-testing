@@ -248,6 +248,13 @@ Use its search, task and decision filters, and sort controls to find a project;
 and **Download overview CSV** exports the currently visible cards. The overview
 does not load model files or score predictions again. Accuracy changes use
 percentage points; regression MAE changes use the dataset's target units.
+The **Status** filter also shows active, archived, or needs-attention projects.
+Attention is based on open sample review notes or a latest-version decision that
+is absent, stale, or not approved (for projects with at least two versions).
+Damaged review or decision files are shown as needing attention. Use **Rename**
+to change a display name, **Archive** to pause new version uploads while keeping
+the project's evidence, and **Restore** to resume uploads. Archived projects
+remain selectable and exportable, and their state is included in backups.
 Metrics from different projects are descriptive and should not be ranked against
 each other when their fixed evaluation datasets differ.
 

@@ -9,7 +9,7 @@
     />
     <title>XAI Regression Monitor</title>
     <link rel="stylesheet" href="styles.css?v=20261116-1" />
-    <link rel="stylesheet" href="projects.css?v=20261203-5" />
+    <link rel="stylesheet" href="projects.css?v=20261203-6" />
   </head>
   <body>
     <header class="site-header">
@@ -260,7 +260,7 @@
           <section class="project-portfolio" aria-labelledby="project-portfolio-heading">
             <div class="project-portfolio-heading"><div><p class="eyebrow">Across saved projects</p><h3 id="project-portfolio-heading">Project overview</h3><p>Find a project, check its latest version, then open its timeline.</p></div><div class="project-portfolio-actions"><button id="project-portfolio-refresh" type="button" class="secondary-action">Refresh overview</button><button id="project-portfolio-export" type="button" class="secondary-action" disabled>Download overview CSV</button></div></div>
             <div id="project-portfolio-stats" class="project-portfolio-stats" aria-live="polite"></div>
-            <div class="project-portfolio-controls"><label>Find project<input id="project-portfolio-search" type="search" placeholder="Name, dataset, or model" /></label><label>Task<select id="project-portfolio-task"><option value="">All tasks</option><option value="classification">Classification</option><option value="regression">Regression</option></select></label><label>Latest decision<select id="project-portfolio-decision"><option value="">All decisions</option><option value="approved">Approved</option><option value="needs_work">Needs work</option><option value="deferred">Deferred</option><option value="stale">Needs recheck</option><option value="none">No decision</option><option value="unavailable">Decision unavailable</option></select></label><label>Sort<select id="project-portfolio-sort"><option value="recent">Latest saved first</option><option value="name">Project name</option><option value="versions">Most versions</option><option value="oldest">Oldest update first</option></select></label></div>
+            <div class="project-portfolio-controls"><label>Find project<input id="project-portfolio-search" type="search" placeholder="Name, dataset, or model" /></label><label>Status<select id="project-portfolio-status"><option value="active">Active projects</option><option value="attention">Needs attention</option><option value="archived">Archived projects</option><option value="all">All projects</option></select></label><label>Task<select id="project-portfolio-task"><option value="">All tasks</option><option value="classification">Classification</option><option value="regression">Regression</option></select></label><label>Latest decision<select id="project-portfolio-decision"><option value="">All decisions</option><option value="approved">Approved</option><option value="needs_work">Needs work</option><option value="deferred">Deferred</option><option value="stale">Needs recheck</option><option value="none">No decision</option><option value="unavailable">Decision unavailable</option></select></label><label>Sort<select id="project-portfolio-sort"><option value="recent">Latest saved first</option><option value="attention">Attention first</option><option value="name">Project name</option><option value="versions">Most versions</option><option value="oldest">Oldest update first</option></select></label></div>
             <div id="project-portfolio-list" class="project-portfolio-list" aria-live="polite"><p class="table-note">Loading saved projects…</p></div>
           </section>
           <details class="project-create-panel"><summary>Restore a project backup</summary>
@@ -286,6 +286,7 @@
           </details>
           <div id="project-detail" hidden>
             <p id="project-context" class="table-note"></p>
+            <p id="project-archived-note" class="project-archived-note" hidden>This project is archived. Its saved results remain available; restore it in Project overview to add a new version.</p>
             <button id="export-project-backup" type="button" class="secondary-action">Download complete project backup</button>
             <div id="project-timeline" class="project-timeline" aria-label="Saved model versions"></div>
             <form id="add-version-form" class="project-version-form"><label>Upload one or more new trusted models<input id="project-new-models" type="file" accept=".joblib" multiple required /><small>Check their version order below. The last becomes the newest version.</small></label><div id="project-new-model-order" class="project-history-order" aria-live="polite"></div><label class="project-trust"><input id="version-trust" name="trusted" type="checkbox" required /> I trust these local model files.</label><button type="submit" class="primary-action">Evaluate and save new versions</button></form>
@@ -845,6 +846,6 @@
       <span>Local processing · Saved projects remain on this computer</span>
     </footer>
     <script src="app.js?v=20261116-1" defer></script>
-    <script src="projects.js?v=20261203-5" defer></script>
+    <script src="projects.js?v=20261203-6" defer></script>
   </body>
 </html>

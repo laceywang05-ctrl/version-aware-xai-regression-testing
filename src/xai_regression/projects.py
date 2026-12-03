@@ -229,6 +229,30 @@ class ProjectStore:
                 continue
         return sorted(projects, key=lambda item: item["created_at"])
 
+    def rename_project(self, project_id: str, name: str) -> dict:
+        """Change only the display name; saved evidence and the project ID stay fixed."""
+        if not isinstance(name, str):
+            raise ValueError("Project name must be text.")
+        name = _safe_name(name)
+        with self._lock:
+            directory = self._directory(project_id)
+            metadata = self._read(directory)
+            metadata["name"] = name
+            self._write(directory / "project.json", metadata)
+            return metadata
+
+    def set_archived(self, project_id: str, archived: bool) -> dict:
+        """Hide a project from the active work queue without removing any files."""
+        if type(archived) is not bool:
+            raise ValueError("Archived must be true or false.")
+        with self._lock:
+            directory = self._directory(project_id)
+            metadata = self._read(directory)
+            metadata["archived"] = archived
+            metadata["archived_at"] = _now() if archived else None
+            self._write(directory / "project.json", metadata)
+            return metadata
+
     def portfolio_overview(self) -> list[dict]:
         """Summarise saved projects without loading models or rerunning predictions."""
         rows = []
@@ -266,8 +290,25 @@ class ProjectStore:
                 decision = {"status": latest_decision["status"], "current": current,
                             "created_at": latest_decision["created_at"],
                             "baseline_version": latest_decision["baseline_version"]}
+            review_error = False
+            try:
+                notes = self._read_review_notes(directory)
+                if not isinstance(notes, dict) or len(notes) > MAX_REVIEW_NOTES or any(
+                    not isinstance(entry, dict) or entry.get("status") not in REVIEW_STATUSES
+                    for entry in notes.values()
+                ):
+                    raise ValueError("Project review notes have an invalid format.")
+                open_reviews = sum(entry["status"] in {"needs_review", "investigating"}
+                                   for entry in notes.values())
+            except (OSError, ValueError, json.JSONDecodeError):
+                open_reviews = 0
+                review_error = True
+            archived = metadata.get("archived", False)
+            needs_attention = (not archived and (review_error or decision_error or open_reviews > 0 or (
+                len(versions) > 1 and (not decision or not decision["current"] or decision["status"] != "approved"))))
             rows.append({
                 "id": metadata["id"], "name": metadata["name"], "task": metadata["task"],
+                "archived": archived, "archived_at": metadata.get("archived_at"),
                 "sample_count": metadata["sample_count"], "dataset": metadata["dataset"]["filename"],
                 "version_count": len(versions), "baseline_version": baseline_number,
                 "latest_version": latest["number"], "latest_filename": latest["filename"],
@@ -278,6 +319,8 @@ class ProjectStore:
                 "metric_history": [{"version": version["number"], "value": version["metrics"][metric_name]}
                                    for version in versions],
                 "decision": decision, "decision_error": decision_error,
+                "open_reviews": open_reviews, "review_error": review_error,
+                "needs_attention": needs_attention,
             })
         return rows
 
@@ -369,6 +412,8 @@ class ProjectStore:
                 metadata = json.loads(archive.read("project.json"))
                 if not isinstance(metadata, dict) or metadata.get("task") not in {"classification", "regression"}:
                     raise ValueError("Project archive has invalid metadata.")
+                if type(metadata.get("archived", False)) is not bool or not isinstance(metadata.get("name"), str):
+                    raise ValueError("Project archive has invalid lifecycle metadata.")
                 versions = metadata.get("versions")
                 if not isinstance(versions, list) or not versions or len(versions) > 1000:
                     raise ValueError("Project archive has invalid versions.")
@@ -672,6 +717,8 @@ class ProjectStore:
         with self._lock:
             directory = self._directory(project_id)
             metadata = self._read(directory)
+            if metadata.get("archived", False):
+                raise ValueError("Restore this archived project before uploading new versions.")
             dataset = (metadata["dataset"]["filename"], (directory / "dataset.csv").read_bytes())
             manifest = (directory / "manifest.json").read_bytes()
             _, features, labels, ids = _features_and_labels(metadata["task"], dataset, manifest)
