@@ -84,8 +84,12 @@
 .project-sample-review-form textarea { resize:vertical; }
 .project-sample-review-form button { justify-self:start; }
 .project-sample-review-form > .table-note { align-self:center; margin:0; }
+.project-sample-review-form > p { grid-column:1 / -1; margin:0; }
+.project-review-stale { padding:.65rem .8rem; border-left:4px solid #d96d32; border-radius:.35rem; background:#fff0e7; color:#873c1c; font-weight:700; }
+.project-review-changed-filter { display:flex !important; align-items:center; gap:.45rem !important; }
+.project-review-changed-filter input { width:auto; margin:0; }
 .project-sample-reviews-panel .project-review-download { display:inline-block; margin:.3rem 0 .5rem; }
-.project-sample-review-table { min-width:52rem; }
+.project-sample-review-table { min-width:72rem; }
 .project-sample-review-table td:nth-last-child(3) { min-width:12rem; max-width:24rem; overflow-wrap:anywhere; }
 .project-history-image { display:block; width:96px; height:96px; object-fit:contain; margin:.7rem 0; border:1px solid #d5e3e8; border-radius:.5rem; background:#fff; }
 .project-sample-link { padding:0; border:0; background:transparent; color:#176c89; font:inherit; text-decoration:underline; cursor:pointer; }

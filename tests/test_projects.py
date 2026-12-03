@@ -135,6 +135,69 @@ class ProjectStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not found"):
             self.store.set_sample_review(project["id"], "missing", "needs_review", "")
 
+    def test_review_freshness_tracks_prediction_changes_and_survives_restore(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Review freshness", task="classification",
+            dataset=self.dataset, manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        project_id = project["id"]
+        self.store.set_sample_review(project_id, "case-4", "resolved", "Checked at V1")
+        self.store.set_sample_review(project_id, "case-0", "accepted_risk", "Also checked")
+        self.assertEqual(self.store.sample_reviews(project_id)["changed_count"], 0)
+        self.store.add_version(project_id, ("v2.joblib", model_bytes(tree)))
+        changed = self.store.sample_reviews(project_id, changed=True)
+        self.assertEqual((changed["total"], changed["changed_count"]), (1, 1))
+        self.assertEqual(changed["reviews"][0]["sample_id"], "case-4")
+        self.assertEqual((changed["reviews"][0]["reviewed_version"], changed["reviews"][0]["latest_version"]), (1, 2))
+        self.assertEqual(changed["reviews"][0]["freshness"], "changed")
+        self.assertEqual(self.store.sample_history(project_id, "case-4")["review"]["status"], "resolved")
+        self.assertTrue(self.store.sample_history(project_id, "case-4")["review"]["changed_since_review"])
+        self.assertEqual(self.store.sample_history(project_id, "case-0")["review"]["freshness"], "unchanged")
+        csv_text = self.store.export_sample_reviews_csv(project_id, changed=True).decode("utf-8-sig")
+        self.assertEqual(len(csv_text.splitlines()), 2)
+        self.assertIn("reviewed_version,reviewed_prediction,latest_version,latest_prediction,freshness", csv_text)
+        restored_store = ProjectStore(self.root / "restored-freshness")
+        restored = restored_store.import_project(self.store.export_project(project_id))
+        self.assertEqual(restored_store.sample_reviews(restored["id"], changed=True)["total"], 1)
+        self.store.set_sample_review(project_id, "case-4", "investigating", "Rechecked at V2")
+        self.assertEqual(self.store.sample_reviews(project_id, changed=True)["total"], 0)
+        self.assertEqual(self.store.sample_history(project_id, "case-4")["review"]["reviewed_version"], 2)
+
+    def test_legacy_review_has_unknown_freshness_until_saved_again(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Legacy review", task="classification",
+            dataset=self.dataset, manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        self.store.set_sample_review(project["id"], "case-4", "resolved", "Old note")
+        path = self.root / project["id"] / "review_notes.json"
+        notes = json.loads(path.read_text())
+        del notes["case-4"]["reviewed_version"]
+        del notes["case-4"]["reviewed_prediction"]
+        path.write_text(json.dumps(notes))
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(tree)))
+        result = self.store.sample_reviews(project["id"])
+        self.assertEqual((result["changed_count"], result["reviews"][0]["freshness"]), (0, "unknown"))
+        self.assertEqual(self.store.sample_reviews(project["id"], changed=True)["total"], 0)
+        self.store.set_sample_review(project["id"], "case-4", "resolved", "Rechecked")
+        self.assertEqual(self.store.sample_history(project["id"], "case-4")["review"]["freshness"], "unchanged")
+
+    def test_regression_review_freshness_compares_numeric_predictions(self):
+        frame = pd.DataFrame({"sample_id": ["a", "b"], "x": [1, 2], "target": [0.0, 1.0]})
+        manifest = json.dumps({"task": "regression", "label_column": "target", "id_column": "sample_id",
+                               "feature_columns": ["x"], "trusted_model_files": True}).encode()
+        def constant(value):
+            return DummyRegressor(strategy="constant", constant=value).fit(frame[["x"]], frame["target"])
+        project = self.store.create_project(name="Numeric review", task="regression",
+            dataset=("data.csv", frame.to_csv(index=False).encode()), manifest=manifest,
+            model=("v1.joblib", model_bytes(constant(0.0))))
+        self.store.set_sample_review(project["id"], "a", "resolved", "Checked at V1")
+        self.store.add_version(project["id"], ("v2.joblib", model_bytes(constant(1.0))))
+        changed = self.store.sample_reviews(project["id"], changed=True)
+        self.assertEqual(changed["total"], 1)
+        self.assertEqual(changed["reviews"][0]["reviewed_prediction"], 0.0)
+        self.assertEqual(changed["reviews"][0]["latest_prediction"], 1.0)
+        self.assertEqual(changed["reviews"][0]["freshness"], "changed")
+
     def test_sample_review_export_includes_rows_beyond_first_page(self):
         frame = pd.DataFrame({"sample_id": [f"case-{i}" for i in range(120)],
                               "x": [0] * 60 + [1] * 60, "target": [0] * 60 + [1] * 60})
@@ -457,6 +520,12 @@ class ProjectStoreTests(unittest.TestCase):
         handler.do_GET()
         handler.send_response.assert_called_once_with(200)
         self.assertEqual(json.loads(handler.wfile.getvalue())["reviews"][0]["sample_id"], "case-4")
+        handler.path = f"/api/projects/{project['id']}/sample-reviews?changed=1"
+        handler.wfile = BytesIO()
+        handler.send_response.reset_mock()
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(200)
+        self.assertEqual(json.loads(handler.wfile.getvalue())["total"], 0)
         handler.path = f"/api/projects/{project['id']}/sample-reviews.csv?status=needs_review"
         handler.wfile = BytesIO()
         handler.send_response.reset_mock()
