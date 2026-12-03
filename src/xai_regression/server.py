@@ -393,6 +393,18 @@ def _handler_class(
                         result = project_store.candidate_check(segments[2])
                     elif len(segments) == 4 and segments[3] == "candidate-decisions":
                         result = project_store.candidate_decisions(segments[2])
+                    elif len(segments) == 4 and segments[3] == "decision-timeline":
+                        result = project_store.decision_timeline(segments[2])
+                    elif len(segments) == 4 and segments[3] == "decision-history.json":
+                        payload = project_store.export_candidate_decisions_json(segments[2])
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Content-Disposition", f'attachment; filename="project-{segments[2][:8]}-decisions.json"')
+                        self.send_header("Content-Length", str(len(payload)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(payload)
+                        return
                     elif len(segments) == 4 and segments[3] == "explanations":
                         result = project_store.explanation_timeline(segments[2])
                     elif len(segments) == 4 and segments[3] == "pair":

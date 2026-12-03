@@ -18,6 +18,7 @@
   let selected = null;
   let historicalFiles = [];
   let newModelFiles = [];
+  let decisionEvents = new AbortController();
 
   async function request(url, options) {
     const response = await fetch(url, options);
@@ -36,6 +37,12 @@
   function metric(version, task) {
     const result = task === "regression" ? version.metrics.mae : version.metrics.accuracy * 100;
     return task === "regression" ? `MAE ${result.toFixed(3)}` : `Accuracy ${result.toFixed(1)}%`;
+  }
+
+  function decisionBadgeClass(item) {
+    if (!item.status) return "project-decision-badge-none";
+    if (!item.evidence_current) return "project-decision-badge-stale";
+    return `project-decision-badge-${item.status.replaceAll("_", "-")}`;
   }
 
   function timelineSummary(report) {
@@ -254,7 +261,25 @@
     renderFileOrder(newModelFiles, newModelOrder, (selected?.versions.length || 0) + 1);
   });
 
+  function loadDecisionBadges(projectId) {
+    const renderId = timeline.dataset.renderId;
+    request(`/api/projects/${projectId}/decision-timeline`).then((result) => {
+      if (selected?.id !== projectId || timeline.dataset.renderId !== renderId) return;
+      result.versions.forEach((item) => {
+        const badge = timeline.querySelector(`[data-version="${item.version}"] .project-decision-badge`);
+        if (!badge) return;
+        badge.hidden = !item.status;
+        if (!item.status) return;
+        badge.textContent = `${item.status.replaceAll("_", " ")}${item.evidence_current ? "" : " · recheck"}`;
+        badge.className = `project-decision-badge ${decisionBadgeClass(item)}`;
+        badge.title = `Human decision for V${item.version} against V${item.baseline_version}; ${item.evidence_current ? "recorded evidence is unchanged" : "recorded evidence changed"}`;
+      });
+    }).catch(() => {});
+  }
+
   function renderProject(project) {
+    decisionEvents.abort();
+    decisionEvents = new AbortController();
     if (selected?.id !== project.id) {
       versionForm.reset();
       newModelFiles = [];
@@ -266,10 +291,13 @@
     comparison.replaceChildren();
     context.textContent = `${project.name} · ${project.task} · ${project.sample_count} fixed test samples · ${project.versions.length} saved version${project.versions.length === 1 ? "" : "s"}`;
     timeline.replaceChildren();
+    timeline.dataset.renderId = String((Number(timeline.dataset.renderId) || 0) + 1);
     for (const version of project.versions) {
       const card = node("article", "project-version");
+      card.dataset.version = String(version.number);
       card.append(node("strong", "", `V${version.number} · ${version.filename}`));
       if (version.number === (project.baseline_version || 1)) card.append(node("span", "project-baseline-badge", "Saved baseline"));
+      const decisionBadge = node("span", "project-decision-badge"); decisionBadge.hidden = true; card.append(decisionBadge);
       card.append(node("span", "", new Date(version.created_at).toLocaleString()));
       card.append(node("b", "", metric(version, project.task)));
       const noteText = node("p", "project-version-note", version.note || "");
@@ -312,6 +340,7 @@
       card.append(noteText, noteEditor);
       timeline.append(card);
     }
+    loadDecisionBadges(project.id);
     compareButton.disabled = project.versions.length < 2;
   }
 
@@ -1251,6 +1280,8 @@
         try {
           const updated = await request(`/api/projects/${project.id}/candidate-decisions`, { method: "POST", body: new FormData(form) });
           show(updated);
+          loadDecisionBadges(project.id);
+          comparison.dispatchEvent(new CustomEvent("project-decision-updated", { detail: project.id }));
         } catch (error) {
           feedback.textContent = error.message;
           save.disabled = false;
@@ -1274,6 +1305,64 @@
     };
     request(`/api/projects/${project.id}/candidate-decisions`).then(show)
       .catch((error) => container.replaceChildren(node("p", "project-loss", `Could not load decisions: ${error.message}`)));
+  }
+
+  function renderDecisionTimeline(container, project, inspectPair, pairDetail) {
+    container.replaceChildren(node("p", "table-note", "Loading version decisions…"));
+    request(`/api/projects/${project.id}/decision-timeline`).then((result) => {
+      if (selected?.id !== project.id) return;
+      container.replaceChildren(node("p", "table-note", result.note));
+      const controls = node("div", "project-decision-controls");
+      const filterLabel = node("label", "", "Show decisions");
+      const filter = node("select");
+      [["all", "All versions"], ["approved", "Approved"], ["needs_work", "Needs work"], ["deferred", "Deferred"], ["none", "No decision"]].forEach(([value, label]) => {
+        const option = node("option", "", label); option.value = value; filter.append(option);
+      });
+      filterLabel.append(filter);
+      const download = node("a", "secondary-action", `Download all ${result.total_decisions} decisions as JSON`);
+      download.href = `/api/projects/${project.id}/decision-history.json`;
+      download.download = `project-${project.id.slice(0, 8)}-decisions.json`;
+      controls.append(filterLabel, download);
+      container.append(controls);
+      const reference = result.last_approved_reference;
+      const referenceBox = node("div", "project-approved-reference");
+      if (reference) {
+        const latest = result.versions.at(-1);
+        referenceBox.append(node("strong", "", `Last valid approved version: V${reference.version} · ${reference.filename}`),
+          node("p", "", `Approved against V${reference.baseline_version}. Compare it with latest V${latest.version} on the same saved dataset.`));
+        const action = node("button", "secondary-action", `Inspect V${reference.version} vs V${latest.version}`);
+        action.type = "button";
+        action.addEventListener("click", () => {
+          inspectPair(reference.version, latest.version, action);
+          pairDetail.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
+        referenceBox.append(action);
+      } else {
+        referenceBox.append(node("p", "table-note", "No earlier approved version has unchanged review evidence. Record a human decision after checking the candidate."));
+      }
+      container.append(referenceBox);
+      const rows = node("div", "project-decision-timeline-rows");
+      const draw = () => {
+        rows.replaceChildren();
+        const shown = result.versions.filter((item) => filter.value === "all" || (filter.value === "none" ? !item.status : item.status === filter.value));
+        if (!shown.length) rows.append(node("p", "table-note", "No saved versions match this filter."));
+        shown.forEach((item) => {
+          const row = node("article", "project-decision-timeline-row");
+          row.append(node("strong", "", `V${item.version} · ${item.filename}`));
+          const status = node("span", `project-decision-badge ${decisionBadgeClass(item)}`,
+            item.status ? `${item.status.replaceAll("_", " ")}${item.evidence_current ? "" : " · recheck"}` : "No decision");
+          row.append(status);
+          if (item.status) {
+            row.append(node("small", "", `Against V${item.baseline_version} · ${item.decision_count} saved decision${item.decision_count === 1 ? "" : "s"}`),
+              node("p", "", item.note));
+          }
+          rows.append(row);
+        });
+      };
+      filter.addEventListener("change", draw);
+      draw();
+      container.append(rows);
+    }).catch((error) => container.replaceChildren(node("p", "project-loss", `Could not load decision timeline: ${error.message}`)));
   }
 
   function renderCandidateCheck(container, project, inspectSample) {
@@ -1368,6 +1457,8 @@
   }
 
   function renderComparison(report) {
+    decisionEvents.abort();
+    decisionEvents = new AbortController();
     const project = report.project;
     const versions = project.versions;
     comparison.replaceChildren();
@@ -1563,6 +1654,17 @@
     });
     pairBox.append(pairChart, pairDetail);
     comparison.append(pairBox);
+    const decisionsPanel = node("details", "project-baseline-panel project-decision-timeline-panel");
+    decisionsPanel.append(node("summary", "", "Review human decisions across saved versions"));
+    const decisionTimelineBody = node("div", "project-decision-timeline-body");
+    decisionsPanel.append(decisionTimelineBody);
+    decisionsPanel.addEventListener("toggle", () => {
+      if (decisionsPanel.open) renderDecisionTimeline(decisionTimelineBody, project, inspectSavedPair, pairDetail);
+    });
+    comparison.addEventListener("project-decision-updated", (event) => {
+      if (event.detail === project.id && decisionsPanel.open) renderDecisionTimeline(decisionTimelineBody, project, inspectSavedPair, pairDetail);
+    }, { signal: decisionEvents.signal });
+    comparison.append(decisionsPanel);
     const matrixPanel = node("details", "project-baseline-panel project-matrix-panel");
     matrixPanel.append(node("summary", "", "Compare every saved model pair in one matrix"));
     const matrixBody = node("div"); matrixPanel.append(matrixBody);

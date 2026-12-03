@@ -262,6 +262,11 @@ decision with a reason in that panel. Decisions stay in the local project and
 its backup. A changed baseline, newest model, or sample review marks the last
 decision as needing recheck; no decision automatically blocks or releases a
 model.
+The timeline shows the latest human decision for each saved version. Expand
+**Review human decisions across saved versions** to filter versions by decision
+status, download the complete decision history, and inspect the latest model
+against the most recent earlier approved version whose recorded evidence is
+unchanged. An earlier approval never transfers to a newer version.
 Use **Download timeline summary** to save an aggregate, readable record of
 version metrics, notes, and latest-versus-history changes without model files
 or individual sample rows.

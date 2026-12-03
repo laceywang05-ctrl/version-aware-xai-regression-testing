@@ -827,25 +827,26 @@ class ProjectStore:
                 raise ValueError("Project decision has an invalid status.")
             if type(event.get("baseline_version")) is not int or type(event.get("candidate_version")) is not int or not 1 <= event["baseline_version"] < event["candidate_version"] <= version_count:
                 raise ValueError("Project decision references invalid versions.")
-            if not isinstance(event.get("note"), str) or not 1 <= len(event["note"]) <= 500 or any(ord(char) < 32 for char in event["note"]):
+            if not isinstance(event.get("note"), str) or not 1 <= len(event["note"]) <= 500 or any(ord(char) < 32 and char != "\n" for char in event["note"]):
                 raise ValueError("Project decision has an invalid note.")
             if not isinstance(event.get("created_at"), str) or not isinstance(event.get("snapshot"), str) or not re.fullmatch(r"[0-9a-f]{64}", event["snapshot"]):
                 raise ValueError("Project decision has an invalid snapshot.")
         return events
 
-    def _decision_snapshot(self, directory: Path, metadata: dict) -> str:
-        baseline_number = int(metadata.get("baseline_version", 1))
-        candidate_number = len(metadata["versions"])
+    def _decision_snapshot(self, directory: Path, metadata: dict, baseline_number: int | None = None,
+                           candidate_number: int | None = None) -> str:
+        baseline_number = int(metadata.get("baseline_version", 1)) if baseline_number is None else baseline_number
+        candidate_number = len(metadata["versions"]) if candidate_number is None else candidate_number
         review_path = directory / "review_notes.json"
         payload = {
             "baseline_version": baseline_number,
             "candidate_version": candidate_number,
             "baseline_model": metadata["versions"][baseline_number - 1]["fingerprint"],
-            "candidate_model": metadata["versions"][-1]["fingerprint"],
+            "candidate_model": metadata["versions"][candidate_number - 1]["fingerprint"],
             "baseline_metrics": metadata["versions"][baseline_number - 1]["metrics"],
-            "candidate_metrics": metadata["versions"][-1]["metrics"],
+            "candidate_metrics": metadata["versions"][candidate_number - 1]["metrics"],
             "baseline_classes": metadata["versions"][baseline_number - 1].get("class_metrics"),
-            "candidate_classes": metadata["versions"][-1].get("class_metrics"),
+            "candidate_classes": metadata["versions"][candidate_number - 1].get("class_metrics"),
             "dataset": metadata["dataset"],
             "baseline_predictions": hashlib.sha256((directory / f"v{baseline_number}_predictions.json").read_bytes()).hexdigest(),
             "candidate_predictions": hashlib.sha256((directory / f"v{candidate_number}_predictions.json").read_bytes()).hexdigest(),
@@ -853,15 +854,18 @@ class ProjectStore:
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
+    def _decision_events(self, directory: Path, version_count: int) -> list[dict]:
+        path = directory / "candidate_decisions.json"
+        if path.is_file() and path.stat().st_size > MAX_DECISION_FILE_BYTES:
+            raise ValueError("Project decisions exceed the 1 MB limit.")
+        return self._validate_decisions(json.loads(path.read_text(encoding="utf-8")) if path.is_file() else [], version_count)
+
     def candidate_decisions(self, project_id: str) -> dict:
         directory = self._directory(project_id)
         metadata = self._read(directory)
         if len(metadata["versions"]) < 2:
             raise ValueError("Add a second version before reviewing a candidate.")
-        path = directory / "candidate_decisions.json"
-        if path.is_file() and path.stat().st_size > MAX_DECISION_FILE_BYTES:
-            raise ValueError("Project decisions exceed the 1 MB limit.")
-        events = self._validate_decisions(json.loads(path.read_text(encoding="utf-8")) if path.is_file() else [], len(metadata["versions"]))
+        events = self._decision_events(directory, len(metadata["versions"]))
         snapshot = self._decision_snapshot(directory, metadata)
         latest = events[-1] if events else None
         return {"latest": {**latest, "current": latest["snapshot"] == snapshot} if latest else None,
@@ -869,22 +873,61 @@ class ProjectStore:
                 "total": len(events), "baseline_version": int(metadata.get("baseline_version", 1)),
                 "candidate_version": len(metadata["versions"])}
 
+    def decision_timeline(self, project_id: str) -> dict:
+        """Show the most recent human decision for each saved version.
+
+        Freshness here describes the recorded pair and review evidence. It does
+        not claim that a past approval automatically applies to the newest model.
+        """
+        directory = self._directory(project_id)
+        metadata = self._read(directory)
+        versions = metadata["versions"]
+        events = self._decision_events(directory, len(versions))
+        latest_for_version: dict[int, dict] = {}
+        counts: dict[int, int] = {}
+        for event in events:
+            number = event["candidate_version"]
+            latest_for_version[number] = event
+            counts[number] = counts.get(number, 0) + 1
+        rows = []
+        for version in versions:
+            number = version["number"]
+            event = latest_for_version.get(number)
+            evidence_current = bool(event and event["snapshot"] == self._decision_snapshot(
+                directory, metadata, event["baseline_version"], number))
+            rows.append({"version": number, "filename": version["filename"],
+                         "status": event["status"] if event else None,
+                         "note": event["note"] if event else None,
+                         "created_at": event["created_at"] if event else None,
+                         "baseline_version": event["baseline_version"] if event else None,
+                         "evidence_current": evidence_current, "decision_count": counts.get(number, 0)})
+        reference = next((row for row in reversed(rows[:-1]) if row["status"] == "approved" and row["evidence_current"]), None)
+        return {"versions": rows, "last_approved_reference": reference,
+                "total_decisions": len(events), "latest_version": len(versions),
+                "note": "Past approvals apply only to their recorded model pair and review evidence; a new version requires its own human decision."}
+
+    def export_candidate_decisions_json(self, project_id: str) -> bytes:
+        directory = self._directory(project_id)
+        metadata = self._read(directory)
+        events = self._decision_events(directory, len(metadata["versions"]))
+        return (json.dumps({"project": metadata["name"], "project_id": project_id,
+                            "dataset": metadata["dataset"], "decisions": events},
+                           ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
     def record_candidate_decision(self, project_id: str, status: str, note: str) -> dict:
         if status not in DECISION_STATUSES:
             raise ValueError("Choose a valid candidate decision.")
         if not isinstance(note, str):
             raise ValueError("Decision note must be text.")
         note = note.strip()
-        if not 1 <= len(note) <= 500 or any(ord(char) < 32 for char in note):
+        if not 1 <= len(note) <= 500 or any(ord(char) < 32 and char != "\n" for char in note):
             raise ValueError("Decision note must contain 1–500 printable characters.")
         with self._lock:
             check = self.candidate_check(project_id)
             directory = self._directory(project_id)
             metadata = self._read(directory)
             path = directory / "candidate_decisions.json"
-            if path.is_file() and path.stat().st_size > MAX_DECISION_FILE_BYTES:
-                raise ValueError("Project decisions exceed the 1 MB limit.")
-            events = self._validate_decisions(json.loads(path.read_text(encoding="utf-8")) if path.is_file() else [], len(metadata["versions"]))
+            events = self._decision_events(directory, len(metadata["versions"]))
             if len(events) >= MAX_DECISION_EVENTS:
                 raise ValueError("Project decision history has reached its 1,000-event limit.")
             events.append({"status": status, "note": note, "created_at": datetime.now(timezone.utc).isoformat(),

@@ -197,6 +197,15 @@ gate. If the baseline, latest model, or saved sample reviews change, the
 previous decision is marked **Needs recheck**. Decisions are included in the
 complete project backup. The API is `GET/POST
 /api/projects/{id}/candidate-decisions` (POST fields: `status`, `note`).
+Each saved version now shows its latest human decision on the timeline. Expand
+**Review human decisions across saved versions** to filter those decisions,
+see whether their recorded model pair and review evidence are unchanged, and
+download the complete decision history as JSON. The panel identifies the most
+recent earlier version with an unchanged **approved** decision and opens a
+detailed comparison between it and the latest version. That earlier approval
+does not approve the latest version. The endpoints are
+`GET /api/projects/{id}/decision-timeline` and
+`GET /api/projects/{id}/decision-history.json`.
 Use **Inspect Vn** beside any earlier version to see that specific pair's
 class accuracy changes and changed predictions (or absolute-error changes for
 regression). To inspect two historical versions, choose the earlier and later
