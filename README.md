@@ -339,14 +339,20 @@ versions. For classification, it requires at least two switches between correct
 and wrong. For regression, it requires an absolute-error direction reversal
 (ties are ignored). Each listed sample shows its version path and reversal
 count; the filtered CSV includes the full path across all saved versions.
-For tabular classification projects, expand **How did feature explanations
-change across versions?** and calculate the rankings on demand. Tree SHAP and
-LIME use bounded rows from the same saved dataset, and their feature ranks are
-saved in the project backup. Compare ranks within one method; unsupported
-models show an availability reason. Image and regression explanation histories
-are not yet covered by this project view.
-The same panel reports each version's accuracy change, Spearman feature-rank
-correlation, and top-five nonzero feature overlap against the saved baseline.
+For tabular projects, expand **How did feature explanations change across
+versions?** and calculate the rankings on demand. Classification uses bounded
+Tree SHAP and LIME calculations. Regression uses MAE permutation importance
+on up to 64 fixed rows, the first 50 features, and three deterministic shuffles
+per feature. All versions use the same rows and permutations. Their feature
+ranks are saved in the project backup. Compare ranks within one method;
+unsupported models show an availability reason. Image explanation histories
+are not covered by this project view.
+The panel reports each version's accuracy change (classification) or MAE
+change (regression), Spearman feature-rank correlation, and top-five positive
+feature overlap against the saved baseline. For regression it also charts the
+baseline and latest feature importances. A negative MAE change is an
+improvement; a negative permutation importance may reflect sampling noise.
+Download all feature ranks and raw values as CSV from the same panel.
 These describe explanation changes; no automatic drift threshold is applied.
 Earlier one-off uploads were not saved and need their original files
 to be added to a project. See [dashboard/README.md](dashboard/README.md) for

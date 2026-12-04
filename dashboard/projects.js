@@ -390,8 +390,9 @@
     const versions = result.project.versions;
     const picker = node("label", "project-class-picker", "Explanation method");
     const select = node("select");
-    [["tree_shap", "Tree SHAP"], ["lime", "LIME"]].forEach(([value, label]) => {
-      const option = node("option", "", label);
+    const methodLabels = { tree_shap: "Tree SHAP", lime: "LIME", permutation: "Permutation importance" };
+    result.methods.forEach((value) => {
+      const option = node("option", "", methodLabels[value] || value);
       option.value = value;
       select.append(option);
     });
@@ -414,17 +415,18 @@
       const latestFeatures = versions.at(-1).explanations[method]?.available ? versions.at(-1).explanations[method].features : [];
       const summary = node("section", "project-explanation-summary");
       summary.append(node("h4", "", `Compared with saved baseline V${result.baseline_version}`));
-      summary.append(node("p", "table-note", "Spearman correlation compares all feature ranks within the selected method: 1 means identical ordering, 0 means no rank association, and −1 means reversed ordering. Tied importances share ranks. Top-feature overlap counts shared nonzero features among each model's top five. These are descriptive comparisons, not a calibrated regression verdict."));
+      summary.append(node("p", "table-note", "Spearman correlation compares all feature ranks within the selected method: 1 means identical ordering, 0 means no rank association, and −1 means reversed ordering. Tied importances share ranks. Top-feature overlap counts shared positive features among each model's top five. These are descriptive comparisons, not a calibrated regression verdict."));
       const summaryTable = node("table", "comparison-table");
       const summaryHead = node("tr");
-      ["Version", "Accuracy change", "Rank correlation", "Top features shared"].forEach((label) => summaryHead.append(node("th", "", label)));
+      const regression = result.project.task === "regression";
+      ["Version", regression ? "MAE change" : "Accuracy change", "Rank correlation", "Top features shared"].forEach((label) => summaryHead.append(node("th", "", label)));
       summaryTable.append(summaryHead);
       (result.comparisons?.[method] || []).forEach((entry) => {
         const row = node("tr");
         const version = versions.find((item) => item.number === entry.version);
-        const delta = entry.accuracy_change * 100;
+        const delta = regression ? entry.mae_change : entry.accuracy_change * 100;
         row.append(node("td", "", `V${entry.version} · ${version.filename}`));
-        row.append(node("td", delta > 0 ? "project-gain" : delta < 0 ? "project-loss" : "", `${delta > 0 ? "+" : ""}${delta.toFixed(1)} pp`));
+        row.append(node("td", delta === 0 ? "" : (regression ? delta < 0 : delta > 0) ? "project-gain" : "project-loss", `${delta > 0 ? "+" : ""}${delta.toFixed(regression ? 3 : 1)}${regression ? "" : " pp"}`));
         const correlation = entry.rank_correlation === null || entry.rank_correlation === undefined ? "—" : entry.rank_correlation.toFixed(2);
         const overlap = entry.top_feature_overlap === null || entry.top_feature_overlap === undefined ? "—" : `${entry.top_feature_overlap}/${entry.top_feature_total}`;
         const correlationCell = node("td", "", correlation);
@@ -442,6 +444,30 @@
       body.append(summary);
       const featured = [...new Set([...baselineFeatures.slice(0, 5), ...latestFeatures.slice(0, 5)].map((item) => item.feature))];
       if (!featured.length) featured.push(...available[0].explanations[method].features.slice(0, 5).map((item) => item.feature));
+      if (regression && featured.length) {
+        const chart = node("section", "project-importance-comparison");
+        chart.append(node("h4", "", `Feature importance · V${baseline.number} vs V${versions.at(-1).number}`));
+        chart.append(node("p", "table-note", "Mean MAE increase after shuffling each feature. A longer bar means the model relied on that feature more; negative values are shown numerically."));
+        const first = new Map(baselineFeatures.map((item) => [item.feature, item.importance]));
+        const last = new Map(latestFeatures.map((item) => [item.feature, item.importance]));
+        const maximum = Math.max(0, ...featured.flatMap((feature) => [first.get(feature) || 0, last.get(feature) || 0]));
+        featured.forEach((feature) => {
+          const item = node("div", "project-importance-feature");
+          item.append(node("strong", "", feature));
+          [[baseline.number, first.get(feature), "baseline"], [versions.at(-1).number, last.get(feature), "latest"]].forEach(([number, value, kind]) => {
+            const line = node("div", "project-importance-line");
+            line.append(node("span", "", `V${number}`));
+            const track = node("span", "project-importance-track");
+            const fill = node("span", `project-importance-fill ${kind}`);
+            fill.style.width = `${maximum > 0 ? Math.max(0, value || 0) / maximum * 100 : 0}%`;
+            track.append(fill);
+            line.append(track, node("span", "", value === undefined ? "—" : value.toFixed(3)));
+            item.append(line);
+          });
+          chart.append(item);
+        });
+        body.append(chart);
+      }
       const table = node("table", "comparison-table");
       const head = node("tr");
       ["Feature", ...versions.map((version) => `V${version.number} rank`)].forEach((label) => head.append(node("th", "", label)));
@@ -459,6 +485,35 @@
       const scroll = node("div", "table-scroll");
       scroll.append(table);
       body.append(node("p", "table-note", `Feature ranks from saved baseline V${baseline.number} and latest V${versions.at(-1).number}; 1 means most influential within this method. A changed rank shows a changed explanation, not necessarily a changed prediction.`), scroll);
+      const exportButton = node("button", "secondary-action", "Download all feature ranks (CSV)");
+      exportButton.type = "button";
+      exportButton.addEventListener("click", () => {
+        const names = [...new Set(versions.flatMap((version) =>
+          (version.explanations?.[method]?.available ? version.explanations[method].features : []).map((item) => item.feature)))].sort();
+        const cell = (value) => {
+          const raw = String(value ?? "");
+          const safe = /^[=+@-]/.test(raw.trimStart()) && !/^-?\d+(\.\d+)?$/.test(raw) ? `'${raw}` : raw;
+          return `"${safe.replaceAll('"', '""')}"`;
+        };
+        const rows = [["Feature", ...versions.flatMap((version) => [`V${version.number} importance`, `V${version.number} rank`])]];
+        names.forEach((feature) => {
+          rows.push([feature, ...versions.flatMap((version) => {
+            const features = version.explanations?.[method]?.available ? version.explanations[method].features : [];
+            const index = features.findIndex((item) => item.feature === feature);
+            return index < 0 ? ["", ""] : [features[index].importance, index + 1];
+          })]);
+        });
+        const csv = rows.map((row) => row.map(cell).join(",")).join("\r\n") + "\r\n";
+        const url = URL.createObjectURL(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" }));
+        const link = node("a");
+        link.href = url;
+        link.download = `project-${result.project.id.slice(0, 8)}-${method}-ranks.csv`;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
+      body.append(exportButton);
     };
     select.addEventListener("change", draw);
     draw();
@@ -2012,7 +2067,7 @@
         explanationButton.disabled = false;
       }
     });
-    explanations.append(node("p", "table-note", "Available for tabular classification projects. Results are saved with this project and included in its backup. Models without a compatible method are marked unavailable."), explanationButton, explanationBody);
+    explanations.append(node("p", "table-note", "Available for tabular classification and regression projects. Results are saved with this project and included in its backup. Models without a compatible method are marked unavailable."), explanationButton, explanationBody);
     comparison.append(explanations);
     const baselinePanel = node("details", "project-baseline-panel");
     baselinePanel.append(node("summary", "", "Compare later versions with one baseline"));

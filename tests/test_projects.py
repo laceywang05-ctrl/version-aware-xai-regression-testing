@@ -10,9 +10,9 @@ from zipfile import ZipFile
 import joblib
 import pandas as pd
 from sklearn.dummy import DummyClassifier, DummyRegressor
-from sklearn.tree import DecisionTreeClassifier
+from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
-from xai_regression.projects import ProjectStore, _compare_explanation_rankings, _review_rows
+from xai_regression.projects import ProjectStore, _compare_explanation_rankings, _regression_permutation_summary, _review_rows
 from xai_regression.server import _handler_class
 
 
@@ -995,13 +995,41 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertIsNone(_compare_explanation_rankings(summary([0, 0, 0]), summary([1, 2, 3]))["rank_correlation"])
         self.assertFalse(_compare_explanation_rankings(summary([1, 2]), summary([1]))["available"])
 
-    def test_regression_explanation_timeline_reports_scope(self):
+    def test_regression_explanation_timeline_is_cached_and_restored(self):
         model = DummyRegressor().fit(self.features, self.labels)
+        tree = DecisionTreeRegressor(random_state=1).fit(self.features, self.labels)
         manifest = json.dumps({"task": "regression", "label_column": "target", "id_column": "sample_id", "feature_columns": ["x"], "trusted_model_files": True}).encode()
         project = self.store.create_project(name="Numeric", task="regression", dataset=self.dataset, manifest=manifest, model=("numeric.joblib", model_bytes(model)))
+        self.store.add_version(project["id"], ("tree.joblib", model_bytes(tree)))
         result = self.store.explanation_timeline(project["id"])
-        self.assertFalse(result["available"])
-        self.assertIn("tabular classification", result["reason"])
+        self.assertTrue(result["available"])
+        self.assertEqual(result["methods"], ["permutation"])
+        self.assertEqual(result["project"]["versions"][0]["explanations"]["permutation"]["features"][0]["importance"], 0)
+        candidate = result["project"]["versions"][1]["explanations"]["permutation"]
+        self.assertEqual((candidate["rows"], candidate["repeats"]), (8, 3))
+        self.assertGreater(candidate["features"][0]["importance"], 0)
+        self.assertEqual(candidate["features"][0]["feature"], "x")
+        self.assertLess(result["comparisons"]["permutation"][1]["mae_change"], 0)
+        from unittest.mock import patch
+        with patch("joblib.load", side_effect=AssertionError("Cached explanations must not load models")):
+            self.assertEqual(self.store.explanation_timeline(project["id"])["comparisons"], result["comparisons"])
+        restored = ProjectStore(self.root / "restored-regression").import_project(self.store.export_project(project["id"]))
+        self.assertEqual(restored["versions"][1]["explanations"], result["project"]["versions"][1]["explanations"])
+        self.store.add_version(project["id"], ("v3.joblib", model_bytes(model)))
+        self.store.set_baseline(project["id"], 2)
+        revised = self.store.explanation_timeline(project["id"])
+        self.assertGreater(revised["comparisons"]["permutation"][0]["mae_change"], 0)
+
+    def test_regression_permutations_are_deterministic_and_validate_predictions(self):
+        frame = pd.DataFrame({"x": list(range(8)), "unused": [0] * 8})
+        labels = pd.Series(list(range(8)))
+        tree = DecisionTreeRegressor(random_state=1).fit(frame, labels)
+        first = _regression_permutation_summary(tree, frame, labels, row_limit=6, feature_limit=1)
+        second = _regression_permutation_summary(tree, frame, labels, row_limit=6, feature_limit=1)
+        self.assertEqual(first, second)
+        self.assertTrue(first["truncated"])
+        self.assertEqual(first["rows"], 6)
+        self.assertGreater(first["features"][0]["importance"], 0)
 
     def test_image_shaped_project_does_not_run_tabular_explanations(self):
         model = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)

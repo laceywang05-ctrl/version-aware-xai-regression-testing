@@ -194,6 +194,44 @@ def _compare_explanation_rankings(reference: dict, candidate: dict) -> dict:
             "top_feature_total": overlap_total if overlap_total else None}
 
 
+def _regression_permutation_summary(model, features, labels, *, row_limit: int = 64,
+                                    feature_limit: int = 50, repeats: int = 3) -> dict:
+    """Measure bounded MAE permutation importance on fixed project rows.
+
+    Every saved version receives the same rows and feature permutations, so
+    differences in the timeline come from the models rather than random draws.
+    """
+    indices = np.linspace(0, len(features) - 1, min(len(features), row_limit), dtype=int)
+    selected = features.iloc[indices].copy()
+    actual = np.asarray(labels, dtype=float)[indices]
+
+    def mae(frame):
+        try:
+            prediction = np.asarray(model.predict(frame), dtype=float)
+        except (TypeError, ValueError) as error:
+            raise ValueError("The model could not predict numeric values for permutation importance.") from error
+        if prediction.shape != actual.shape or not np.isfinite(prediction).all():
+            raise ValueError("The model returned invalid predictions for permutation importance.")
+        return float(np.mean(np.abs(prediction - actual)))
+
+    baseline = mae(selected)
+    rows = []
+    for column in selected.columns[:feature_limit]:
+        increases = []
+        for repeat in range(repeats):
+            permuted = selected.copy()
+            # Seed each column by its position: a saved model cannot change the
+            # perturbations that another version sees for the same feature.
+            generator = np.random.default_rng(311 + selected.columns.get_loc(column) * repeats + repeat)
+            permuted[column] = generator.permutation(selected[column].to_numpy())
+            increases.append(mae(permuted) - baseline)
+        rows.append({"feature": str(column), "importance": float(np.mean(increases))})
+    rows.sort(key=lambda row: (-row["importance"], row["feature"]))
+    return {"available": True, "method": "permutation", "features": rows,
+            "rows": len(selected), "repeats": repeats, "truncated": len(features.columns) > feature_limit,
+            "note": "Importance is the change in MAE after shuffling one feature; negative values can occur with sampling noise."}
+
+
 class ProjectStore:
     """Store trusted local model files and evaluation snapshots outside the web root."""
 
@@ -376,47 +414,51 @@ class ProjectStore:
         with self._lock:
             directory = self._directory(project_id)
             metadata = self._read(directory)
-            if metadata["task"] != "classification":
-                return {"project": metadata, "available": False,
-                        "reason": "This timeline currently supports tabular classification explanations only."}
             dataset = (metadata["dataset"]["filename"], (directory / "dataset.csv").read_bytes())
-            contract, features, _, _ = _features_and_labels(
+            contract, features, labels, _ = _features_and_labels(
                 metadata["task"], dataset, (directory / "manifest.json").read_bytes()
             )
             if getattr(contract, "image_column", None) or getattr(contract, "image_shape", None):
                 return {"project": metadata, "available": False,
                         "reason": "Image explanations are available in the upload comparison, not this tabular timeline."}
             changed = False
+            regression = metadata["task"] == "regression"
+            methods = ("permutation",) if regression else ("tree_shap", "lime")
             for version in metadata["versions"]:
-                if "explanations" in version:
+                if all(method in version.get("explanations", {}) for method in methods):
                     continue
                 number = version["number"]
                 filename = version["filename"]
                 model = load_uploaded_model((directory / f"v{number}.joblib").read_bytes(), filename)
                 validate_model_features(model, features)
-                summaries = {
-                    "tree_shap": _tabular_shap_summary(model, features.iloc[:50]),
-                    "lime": _tabular_lime_summary(model, features, max_rows=8),
-                }
-                version["explanations"] = summaries
+                if regression:
+                    summaries = {"permutation": _regression_permutation_summary(model, features, labels)}
+                else:
+                    summaries = {
+                        "tree_shap": _tabular_shap_summary(model, features.iloc[:50]),
+                        "lime": _tabular_lime_summary(model, features, max_rows=8),
+                    }
+                version.setdefault("explanations", {}).update(summaries)
                 changed = True
             if changed:
                 self._write(directory / "project.json", metadata)
             baseline = metadata["versions"][int(metadata.get("baseline_version", 1)) - 1]
             comparisons = {}
-            for method in ("tree_shap", "lime"):
+            metric_name = "mae" if regression else "accuracy"
+            for method in methods:
                 comparisons[method] = [
                     {"version": version["number"],
-                     "accuracy_change": version["metrics"]["accuracy"] - baseline["metrics"]["accuracy"],
+                     f"{metric_name}_change": version["metrics"][metric_name] - baseline["metrics"][metric_name],
                      **_compare_explanation_rankings(
                          baseline["explanations"][method], version["explanations"][method]
                      )}
                     for version in metadata["versions"]
                 ]
             return {"project": metadata, "available": True,
-                    "methods": ["tree_shap", "lime"],
+                    "methods": list(methods),
                     "baseline_version": baseline["number"], "comparisons": comparisons,
-                    "note": "Rankings use the same saved dataset and feature order. Tree SHAP uses up to 50 rows; LIME uses up to 8 rows with deterministic sampling. Compare rankings within one method, not raw values across methods."}
+                    "note": ("Permutation importance uses up to 64 fixed rows, the first 50 features, and 3 deterministic shuffles per feature for every version. Values are MAE increases after shuffling; compare rankings and inspect the MAE change against the saved baseline."
+                             if regression else "Rankings use the same saved dataset and feature order. Tree SHAP uses up to 50 rows; LIME uses up to 8 rows with deterministic sampling. Compare rankings within one method, not raw values across methods.")}
 
     def export_project(self, project_id: str) -> bytes:
         """Pack one complete project for transfer to another local installation."""

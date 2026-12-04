@@ -84,19 +84,25 @@ and orange bars count correct-to-wrong samples on a shared scale. For
 regression, a green or orange bar shows the magnitude of the MAE change on a
 shared scale. Higher accuracy and lower MAE are better; chart axes show the
 plotted range.
-For tabular classification projects, expand **How did feature explanations
-change across versions?** and click **Calculate and save explanation rankings**.
-Choose Tree SHAP or LIME to compare feature ranks across saved versions. The
-calculation is bounded to at most 50 rows for Tree SHAP and 8 deterministic
-rows for LIME; it runs only when requested and then stays in the project backup.
+For tabular projects, expand **How did feature explanations change across
+versions?** and click **Calculate and save explanation rankings**.
+Classification offers Tree SHAP and LIME; regression offers MAE permutation
+importance. Tree SHAP uses at most 50 rows, LIME uses 8 deterministic rows,
+and regression uses up to 64 fixed rows, 50 features, and three deterministic
+shuffles per feature. The calculation runs only when requested and then stays
+in the project backup.
 Raw importance values from different methods should not be compared directly.
 The panel compares each version with the project's saved baseline using
-accuracy change, Spearman rank correlation across all features, and overlap
+accuracy or MAE change, Spearman rank correlation across all features, and overlap
 between the top five nonzero features. Tied importances receive tied ranks.
 Constant rankings have no defined correlation and show a dash. These values
 are descriptive and are not an automatic explanation-regression decision.
 If a model does not support a method, the view shows why. Image-shaped inputs
-and regression projects are not yet supported in this explanation timeline.
+are not yet supported in this explanation timeline. Regression additionally
+shows a baseline-versus-latest importance bar chart; negative importance can
+occur with sampling noise and is displayed numerically.
+Use **Download all feature ranks (CSV)** for every saved version's raw
+importance and rank; unavailable methods leave their cells empty.
 Expand **Step-by-step changes between versions** to compare each newly uploaded
 version with its immediate predecessor (V1→V2, V2→V3, and so on). Green and
 orange bars count cases that improved or worsened on the fixed saved dataset.
