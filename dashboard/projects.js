@@ -2401,20 +2401,29 @@
     explanations.append(node("summary", "", "How did feature explanations change across versions?"));
     const explanationBody = node("div", "");
     const explanationButton = node("button", "secondary-action", "Calculate and save explanation history");
+    const refreshButton = node("button", "secondary-action", "Recompute saved explanations");
     explanationButton.type = "button";
-    explanationButton.addEventListener("click", async () => {
+    refreshButton.type = "button";
+    async function loadExplanations(refresh = false) {
       explanationButton.disabled = true;
-      explanationBody.replaceChildren(node("p", "table-note", "Calculating explanations for saved models. This can take a minute…"));
+      refreshButton.disabled = true;
+      explanationBody.replaceChildren(node("p", "table-note", refresh ? "Recomputing explanations from trusted saved models…" : "Calculating explanations for saved models. This can take a minute…"));
       try {
-        const result = await request(`/api/projects/${project.id}/explanations`);
+        const form = new FormData();
+        if (refresh) form.set("confirm", "on");
+        const result = await request(`/api/projects/${project.id}/${refresh ? "explanations-refresh" : "explanations"}`,
+          refresh ? { method: "POST", body: form } : undefined);
         renderExplanationTimeline(explanationBody, result);
-        explanationButton.remove();
       } catch (error) {
         explanationBody.replaceChildren(node("p", "project-loss", `Could not calculate explanations: ${error.message}`));
+      } finally {
         explanationButton.disabled = false;
+        refreshButton.disabled = false;
       }
-    });
-    explanations.append(node("p", "table-note", "Tabular projects compare feature rankings. Image classification projects compare a fixed eight-sample map audit across saved versions. Results are saved with this project and included in its backup; incompatible methods are marked unavailable."), explanationButton, explanationBody);
+    }
+    explanationButton.addEventListener("click", () => loadExplanations());
+    refreshButton.addEventListener("click", () => loadExplanations(true));
+    explanations.append(node("p", "table-note", "Tabular projects compare feature rankings. Image classification projects compare a fixed eight-sample map audit across saved versions. Results are saved with this project and included in its backup; incompatible methods are marked unavailable. Recompute loads trusted saved model files again and replaces the cached explanation results."), explanationButton, refreshButton, explanationBody);
     comparison.append(explanations);
     const baselinePanel = node("details", "project-baseline-panel");
     baselinePanel.append(node("summary", "", "Compare later versions with one baseline"));

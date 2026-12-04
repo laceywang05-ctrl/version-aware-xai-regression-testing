@@ -124,6 +124,12 @@ The audit can be downloaded as CSV for all saved versions. It is descriptive
 and does not set a drift threshold. Regression additionally
 shows a baseline-versus-latest importance bar chart; negative importance can
 occur with sampling noise and is displayed numerically.
+Saved explanation results are included in project backups. The project evidence
+audit checks their structure, alignment, finite values and recorded SHA-256
+without executing models. Older results without a digest show limited
+verification. If a saved explanation cache is damaged, use **Recompute saved
+explanations** in the explanation panel; this loads the project's trusted local
+model files again and replaces the cache.
 Use **Download all feature ranks (CSV)** for every saved version's raw
 importance and rank; unavailable methods leave their cells empty.
 Expand **Step-by-step changes between versions** to compare each newly uploaded
