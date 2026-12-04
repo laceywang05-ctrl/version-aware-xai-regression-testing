@@ -283,9 +283,15 @@ The saved baseline and latest version appear first in a concise result summary
 and are preselected for detailed pair review.
 Expand **Check latest Vn against the saved baseline before release** to see
 the overall metric change, class regressions where applicable, sample
-regressions, and human review items in one downloadable JSON check. This is
-descriptive evidence on the saved evaluation set, not an automatic release
-decision.
+regressions, and human review items in one downloadable JSON check. The check
+also reports a deterministic 95% paired bootstrap interval over the saved
+labelled rows. Classification uses a two-sided exact McNemar test on samples
+that changed correctness; regression uses a two-sided exact sign test on
+samples whose absolute error changed. Any historical pair shows the same
+evidence, independently of the changed-sample filters. In the latest-versus-
+history classification bars, Holm-adjusted p-values account for comparing
+the selected version with all other saved versions. These are exploratory
+statistics on one fixed evaluation set, not an automatic release decision.
 The project owner can record a human **Approve**, **Needs work**, or **Defer**
 decision with a reason in that panel. Decisions stay in the local project and
 its backup. A changed baseline, newest model, or sample review marks the last

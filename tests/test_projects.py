@@ -12,7 +12,7 @@ import pandas as pd
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
-from xai_regression.projects import ProjectStore, _compare_explanation_rankings, _regression_permutation_summary, _review_rows, _small_image_map
+from xai_regression.projects import ProjectStore, _compare_explanation_rankings, _holm_p_values, _paired_evidence, _regression_permutation_summary, _review_rows, _small_image_map
 from xai_regression.server import _handler_class
 
 
@@ -23,6 +23,31 @@ def model_bytes(model):
 
 
 class ProjectStoreTests(unittest.TestCase):
+    def test_paired_evidence_uses_aligned_saved_rows(self):
+        old = [{"sample_id": str(i), "actual": i % 2, "prediction": 0} for i in range(8)]
+        new = [{**row, "prediction": row["actual"]} for row in old]
+        evidence = _paired_evidence("classification", old, new)
+        self.assertEqual((evidence["improved"], evidence["regressed"], evidence["discordant"]), (4, 0, 4))
+        self.assertEqual(evidence["metric_change"], 0.5)
+        self.assertEqual(evidence["p_value"], 0.125)
+        self.assertLessEqual(evidence["ci_lower"], 0.5)
+        self.assertGreaterEqual(evidence["ci_upper"], 0.5)
+        self.assertEqual(evidence, _paired_evidence("classification", old, new))
+        self.assertEqual(_paired_evidence("classification", old, old)["p_value"], 1.0)
+        with self.assertRaisesRegex(ValueError, "not aligned"):
+            _paired_evidence("classification", old, list(reversed(new)))
+
+    def test_regression_paired_evidence_and_holm_correction(self):
+        old = [{"sample_id": str(i), "actual": 0.0, "prediction": value} for i, value in enumerate([4.0, 4.0, 4.0, 4.0])]
+        new = [{**row, "prediction": value} for row, value in zip(old, [2.0, 3.0, 5.0, 4.0])]
+        evidence = _paired_evidence("regression", old, new)
+        self.assertEqual(evidence["test"], "two_sided_sign")
+        self.assertEqual((evidence["improved"], evidence["regressed"], evidence["discordant"]), (2, 1, 3))
+        self.assertEqual(evidence["metric_change"], -0.5)
+        self.assertEqual(evidence["p_value"], 1.0)
+        self.assertEqual(_holm_p_values([0.01, 0.04, 0.03]), [0.03, 0.06, 0.06])
+        self.assertEqual(_holm_p_values([]), [])
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -244,6 +269,8 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual((result["baseline"]["number"], result["candidate"]["number"]), (2, 3))
         self.assertEqual(result["metric"]["change"], -0.5)
         self.assertEqual((result["samples"]["improved"], result["samples"]["regressed"]), (0, 4))
+        self.assertEqual(result["paired_evidence"]["p_value"], 0.125)
+        self.assertEqual(result["paired_evidence"]["metric_change"], result["metric"]["change"])
         self.assertEqual(result["classes"][0]["label"], "1")
         self.assertEqual(result["classes"][0]["change"], -1.0)
         self.assertEqual(result["reviews"]["unresolved_count"], 1)
@@ -276,6 +303,7 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertAlmostEqual(result["metric"]["change"], -4 / 3)
         self.assertTrue(result["metric"]["favors_candidate"])
         self.assertEqual((result["samples"]["improved"], result["samples"]["regressed"], result["samples"]["unchanged"]), (2, 1, 0))
+        self.assertAlmostEqual(result["paired_evidence"]["metric_change"], result["metric"]["change"])
         self.assertEqual(result["samples"]["regression_examples"][0]["sample_id"], "a")
         self.assertEqual(result["classes"], [])
 
@@ -1143,6 +1171,8 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(result["against_version"]["filename"], "baseline.joblib")
         self.assertEqual(result["target_version"]["filename"], "tree.joblib")
         self.assertEqual(result["summary"], {"improved": 4, "regressed": 0, "prediction_agreement": 0.5})
+        self.assertEqual(result["paired_evidence"]["p_value"], 0.125)
+        self.assertEqual(ProjectStore(self.root).compare(project["id"])["comparisons"][0]["holm_p"], 0.125)
         self.assertEqual(result["class_changes"][1]["change"], 1.0)
         self.assertEqual(result["sample_change_total"], 4)
         self.assertEqual(result["sample_changes"][0]["transition"], "wrong_to_correct")
@@ -1182,6 +1212,7 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(len(second["sample_changes"]), 20)
         self.assertFalse(second["has_more_samples"])
         self.assertEqual(second["sample_changes"][0]["sample_id"], "case-220")
+        self.assertEqual(first["paired_evidence"], second["paired_evidence"])
         self.assertEqual(self.store.compare_pair(project["id"], 1, status="wrong_to_correct")["sample_change_total"], 0)
         with self.assertRaisesRegex(ValueError, "Unknown actual class"):
             self.store.compare_pair(project["id"], 1, class_label="missing")
@@ -1331,6 +1362,7 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertAlmostEqual(step["mae_change"], 1 / 3)
         detail = ProjectStore(self.root).compare_pair(project["id"], 1)
         self.assertEqual(detail["summary"], {"improved": 1, "regressed": 2})
+        self.assertAlmostEqual(detail["paired_evidence"]["metric_change"], step["mae_change"])
         self.assertEqual(detail["sample_change_total"], 3)
         self.assertEqual(detail["sample_changes"][0]["sample_id"], "a")
         self.assertEqual(detail["sample_changes"][0]["error_change"], 1.0)

@@ -1835,6 +1835,28 @@
     }).catch((error) => container.replaceChildren(node("p", "project-loss", `Could not load decision timeline: ${error.message}`)));
   }
 
+  function renderPairedEvidence(evidence, classification) {
+    const section = node("section", "project-paired-evidence");
+    section.append(node("h5", "", "Paired evidence on saved samples"));
+    const metric = classification ? "Accuracy" : "MAE";
+    const formatChange = (value) => classification
+      ? `${value >= 0 ? "+" : ""}${(value * 100).toFixed(1)} pp`
+      : `${value >= 0 ? "+" : ""}${value.toFixed(3)}`;
+    const formatP = (value) => value < 0.001 ? "<0.001" : value.toFixed(3);
+    const line = node("div", "project-paired-evidence-values");
+    const add = (label, value) => {
+      const item = node("div", "project-paired-evidence-value");
+      item.append(node("span", "", label), node("strong", "", value));
+      line.append(item);
+    };
+    add(`${metric} change`, formatChange(evidence.metric_change));
+    add("95% paired bootstrap interval", `${formatChange(evidence.ci_lower)} to ${formatChange(evidence.ci_upper)}`);
+    add(classification ? "Exact McNemar p" : "Exact sign-test p", formatP(evidence.p_value));
+    add("Changed sample outcomes", `${evidence.improved} better · ${evidence.regressed} worse`);
+    section.append(line, node("p", "table-note", `${evidence.note} The interval uses ${evidence.bootstrap_resamples} paired resamples of the saved labelled rows. This is exploratory evidence for review, not an automatic release decision.`));
+    return section;
+  }
+
   function renderCandidateCheck(container, project, inspectSample) {
     container.replaceChildren(node("p", "table-note", "Loading the latest saved comparison…"));
     request(`/api/projects/${project.id}/candidate-check`).then((result) => {
@@ -1860,6 +1882,7 @@
       tile("Open reviews", String(result.reviews.unresolved_count), "Needs review or investigating", result.reviews.unresolved_count ? "project-candidate-alert" : "");
       tile("Reviews to recheck", String(result.reviews.changed_count), "Prediction changed after a saved review", result.reviews.changed_count ? "project-candidate-alert" : "");
       container.append(tiles);
+      if (result.paired_evidence) container.append(renderPairedEvidence(result.paired_evidence, classification));
 
       if (classification) {
         const losses = result.classes.filter((item) => item.change < -1e-12);
@@ -2080,7 +2103,7 @@
     pairBox.append(baselineSummary, node("p", "table-note", "Choose any earlier and later saved versions for a detailed comparison."), pairPicker);
     const pairChart = node("div", "project-pair-chart");
     pairChart.append(node("p", "table-note", project.task === "classification"
-      ? `Latest V${report.target_version} versus each earlier version · accuracy change in percentage points; bars show changed sample counts on one shared scale.`
+      ? `Latest V${report.target_version} versus each earlier version · accuracy change in percentage points; bars show changed sample counts on one shared scale. Holm-adjusted p-values account for these ${report.comparisons.length} paired comparisons.`
       : `Latest V${report.target_version} versus each earlier version · negative MAE change means the latest model improved; bars use one shared scale.`));
     const scale = project.task === "classification"
       ? Math.max(1, ...report.comparisons.flatMap((item) => [item.improved, item.regressed]))
@@ -2108,6 +2131,7 @@
         const bars = node("div", "project-pair-bars");
         bars.append(bar("Wrong → correct", item.improved, String(item.improved), "project-pair-improved"));
         bars.append(bar("Correct → wrong", item.regressed, String(item.regressed), "project-pair-regressed"));
+        if (Number.isFinite(item.holm_p)) bars.append(node("span", "project-pair-p", `Holm-adjusted p ${item.holm_p < 0.001 ? "<0.001" : item.holm_p.toFixed(3)}`));
         row.append(bars);
       } else {
         const delta = item.mae_change;
@@ -2443,6 +2467,7 @@
     container.append(node("p", "table-note", report.task === "classification"
       ? `${summary.improved} wrong → correct · ${summary.regressed} correct → wrong · ${(summary.prediction_agreement * 100).toFixed(1)}% prediction agreement`
       : `${summary.improved} samples improved · ${summary.regressed} samples worsened`));
+    if (report.paired_evidence) container.append(renderPairedEvidence(report.paired_evidence, report.task === "classification"));
     if (report.class_changes.length) {
       const classTable = node("table", "comparison-table");
       const header = node("tr");

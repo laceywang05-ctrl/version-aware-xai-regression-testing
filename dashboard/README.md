@@ -209,6 +209,14 @@ gate. If the baseline, latest model, or saved sample reviews change, the
 previous decision is marked **Needs recheck**. Decisions are included in the
 complete project backup. The API is `GET/POST
 /api/projects/{id}/candidate-decisions` (POST fields: `status`, `note`).
+The candidate check and any saved pair detail now include a 95% paired
+bootstrap interval for accuracy change (percentage points) or MAE change
+(target units), based on 5,000 deterministic resamples of the fixed labelled
+rows. A two-sided exact McNemar p-value summarizes classification correctness
+changes; a two-sided exact sign-test p-value summarizes the direction of
+regression absolute-error changes. The latest-versus-history classification
+bars display Holm-adjusted p-values across the saved version comparisons.
+These results are exploratory; the release decision stays with the user.
 Each saved version now shows its latest human decision on the timeline. Expand
 **Review human decisions across saved versions** to filter those decisions,
 see whether their recorded model pair and review evidence are unchanged, and

@@ -20,7 +20,7 @@ from scipy.stats import spearmanr
 from sklearn.metrics import f1_score
 
 from xai_regression.provenance import artifact_fingerprint
-from xai_regression.regression_comparison import _regression_metrics, parse_regression_manifest
+from xai_regression.regression_comparison import _paired_mean_bootstrap_interval, _regression_metrics, parse_regression_manifest
 from xai_regression.upload_comparison import (
     IMAGE_MEDIA_TYPES,
     MAX_IMAGE_BYTES,
@@ -34,6 +34,7 @@ from xai_regression.upload_comparison import (
     _tabular_lime_summary,
     _model_explanations,
     _explanation_similarity,
+    _exact_mcnemar_p,
 )
 
 MAX_PROJECT_ARCHIVE_BYTES = 200 * 1024 * 1024
@@ -93,6 +94,55 @@ def _review_rows(records: list[list[dict]], baseline: int, target: int) -> tuple
                "classes": sorted(classes.values(), key=lambda item: (-item["regressed"], -item["latest_wrong"], item["label"])),
                "total": len(rows), "examples": examples}
     return summary, rows
+
+
+def _paired_evidence(task: str, old_rows: list[dict], new_rows: list[dict]) -> dict:
+    """Calculate paired evidence from the same saved, labelled sample rows."""
+    if not old_rows or len(old_rows) != len(new_rows) or any(
+        old["sample_id"] != new["sample_id"] or old["actual"] != new["actual"]
+        for old, new in zip(old_rows, new_rows)
+    ):
+        raise ValueError("Saved version predictions are not aligned to the project dataset.")
+    if task == "classification":
+        differences = np.asarray([
+            int(new["prediction"] == new["actual"]) - int(old["prediction"] == old["actual"])
+            for old, new in zip(old_rows, new_rows)
+        ], dtype=float)
+        improved = int(np.count_nonzero(differences > 0))
+        regressed = int(np.count_nonzero(differences < 0))
+        test = "exact_mcnemar"
+        p_value = _exact_mcnemar_p(regressed, improved)
+    elif task == "regression":
+        differences = np.asarray([
+            abs(new["prediction"] - new["actual"]) - abs(old["prediction"] - old["actual"])
+            for old, new in zip(old_rows, new_rows)
+        ], dtype=float)
+        if not np.isfinite(differences).all():
+            raise ValueError("Saved regression predictions contain non-finite errors.")
+        improved = int(np.count_nonzero(differences < -1e-12))
+        regressed = int(np.count_nonzero(differences > 1e-12))
+        test = "two_sided_sign"
+        p_value = _exact_mcnemar_p(improved, regressed)
+    else:
+        raise ValueError("Unknown project task.")
+    lower, upper = _paired_mean_bootstrap_interval(differences)
+    return {"metric_change": float(differences.mean()), "ci_lower": lower, "ci_upper": upper,
+            "confidence": 0.95, "bootstrap_resamples": 5000,
+            "test": test, "p_value": p_value, "discordant": improved + regressed,
+            "improved": improved, "regressed": regressed,
+            "note": ("McNemar's exact two-sided test uses wrong-to-correct and correct-to-wrong counts."
+                     if task == "classification" else
+                     "The two-sided sign test uses counts of lower and higher absolute error; ties are excluded.")}
+
+
+def _holm_p_values(values: list[float]) -> list[float]:
+    """Step-down family-wise correction for one target against many versions."""
+    adjusted = [1.0] * len(values)
+    previous = 0.0
+    for rank, index in enumerate(sorted(range(len(values)), key=lambda item: values[item])):
+        previous = max(previous, min(1.0, (len(values) - rank) * values[index]))
+        adjusted[index] = previous
+    return adjusted
 
 
 def _now() -> str:
@@ -962,7 +1012,11 @@ class ProjectStore:
                     continue
                 improved = sum(old["prediction"] != old["actual"] and new["prediction"] == new["actual"] for old, new in zip(earlier, reference))
                 regressed = sum(old["prediction"] == old["actual"] and new["prediction"] != new["actual"] for old, new in zip(earlier, reference))
-                comparisons.append({"against_version": version["number"], "improved": improved, "regressed": regressed, "accuracy_change": versions[target - 1]["metrics"]["accuracy"] - version["metrics"]["accuracy"]})
+                comparisons.append({"against_version": version["number"], "improved": improved, "regressed": regressed,
+                                    "accuracy_change": versions[target - 1]["metrics"]["accuracy"] - version["metrics"]["accuracy"],
+                                    "mcnemar_p": _exact_mcnemar_p(regressed, improved)})
+            for entry, adjusted in zip(comparisons, _holm_p_values([entry["mcnemar_p"] for entry in comparisons])):
+                entry["holm_p"] = adjusted
             persistent_weak_classes = [label for label, points in class_trends.items() if all(point["accuracy"] < 0.8 for point in points)]
             baseline_number = int(metadata.get("baseline_version", 1))
             review_queue = _review_rows(records, baseline_number, target)[0] if baseline_number < target else None
@@ -992,11 +1046,7 @@ class ProjectStore:
         return {"project": metadata, "target_version": target, "comparisons": comparisons, "adjacent_changes": adjacent_changes, "class_trends": class_trends, "persistent_weak_classes": persistent_weak_classes, "persistent_failure_total": persistent_failure_total, "persistent_failures": persistent_failures, "review_queue": review_queue, "sample_change_total": len(sample_changes), "sample_changes": sample_changes[:100]}
 
     def candidate_check(self, project_id: str) -> dict:
-        """Summarize the latest version against the saved baseline and human reviews.
-
-        This is descriptive evidence on the project's fixed labelled samples,
-        not an automatic release decision or a statistical significance test.
-        """
+        """Summarize the latest version against the saved baseline and human reviews."""
         metadata = self.get_project(project_id)
         versions = metadata["versions"]
         if len(versions) < 2:
@@ -1073,19 +1123,21 @@ class ProjectStore:
         review_data = self.sample_reviews(project_id, limit=None)
         unresolved = [item for item in review_data["reviews"] if item["status"] in {"needs_review", "investigating"}]
         changed = [item for item in review_data["reviews"] if item["changed_since_review"]]
+        paired_evidence = _paired_evidence(metadata["task"], old_rows, new_rows)
         return {"project_id": project_id, "project_name": metadata["name"], "task": metadata["task"],
                 "dataset": metadata["dataset"]["filename"], "sample_count": metadata["sample_count"],
                 "baseline": {"number": baseline_number, "filename": baseline["filename"]},
                 "candidate": {"number": target_number, "filename": candidate["filename"]},
                 "metric": {"name": metric_name, "baseline": before, "candidate": after, "change": metric_change,
                            "favors_candidate": metric_change > 0 if classification else metric_change < 0},
+                "paired_evidence": paired_evidence,
                 "samples": {"improved": improved, "regressed": regressed, "unchanged": unchanged,
                             "regression_examples": regression_samples[:20]},
                 "classes": class_changes,
                 "reviews": {"status_counts": review_data["counts"], "unresolved_count": len(unresolved),
                             "unresolved_examples": unresolved[:20], "changed_count": len(changed),
                             "changed_examples": changed[:20]},
-                "interpretation": "Descriptive evidence on saved labelled samples; human review is required before release."}
+                "interpretation": "Paired evidence on the saved labelled samples is exploratory; it is not a release decision. Review the sample and class changes before deciding."}
 
     @staticmethod
     def _validate_decisions(events: object, version_count: int) -> list[dict]:
@@ -1899,9 +1951,11 @@ class ProjectStore:
             image_names = self._sample_image_names(project_id)
             for sample in shown:
                 sample["has_image"] = sample["sample_id"] in image_names
+        paired_evidence = _paired_evidence(metadata["task"], old_rows, new_rows)
         return {
             "task": metadata["task"], "against_version": versions[against - 1],
             "target_version": versions[target - 1], "summary": summary,
+            "paired_evidence": paired_evidence,
             "has_images": has_images,
             "class_changes": class_changes, "available_classes": available_classes,
             "sample_change_total": filtered_total,
