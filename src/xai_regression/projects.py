@@ -541,6 +541,42 @@ class ProjectStore:
     def get_project(self, project_id: str) -> dict:
         return self._read(self._directory(project_id))
 
+    def audit_projects(self) -> dict:
+        """Inspect each local project independently, including unreadable metadata."""
+        checked_at = _now()
+        projects = []
+        for directory in self.root.iterdir():
+            if directory.is_symlink() or not directory.is_dir() or not re.fullmatch(r"[0-9a-f]{32}", directory.name):
+                continue
+            project_id = directory.name
+            try:
+                result = self.audit_project(project_id)
+                metadata = self._read(directory)
+                problems = [item for item in result["checks"] if item["status"] == "failed"]
+                projects.append({
+                    "id": project_id, "name": result["project_name"], "task": metadata["task"],
+                    "archived": metadata.get("archived", False), "version_count": len(metadata["versions"]),
+                    "status": result["status"], "failed_count": result["failed_count"],
+                    "legacy_count": result["legacy_count"], "problems": problems[:5],
+                    "additional_problem_count": max(0, len(problems) - 5),
+                })
+            except (OSError, ValueError, KeyError, TypeError, IndexError, UnicodeError) as error:
+                projects.append({
+                    "id": project_id, "name": f"Unreadable project {project_id[:8]}", "task": None,
+                    "archived": False, "version_count": None, "status": "failed",
+                    "failed_count": 1, "legacy_count": 0,
+                    "problems": [{"item": "Project metadata", "status": "failed", "detail": str(error)}],
+                    "additional_problem_count": 0,
+                })
+        priority = {"failed": 0, "limited": 1, "verified": 2}
+        projects.sort(key=lambda item: (priority[item["status"]], item["name"].casefold(), item["id"]))
+        return {"checked_at": checked_at, "summary": {
+            "total": len(projects), "failed": sum(item["status"] == "failed" for item in projects),
+            "limited": sum(item["status"] == "limited" for item in projects),
+            "verified": sum(item["status"] == "verified" for item in projects),
+        }, "projects": projects,
+            "note": "Checks saved local evidence only. It does not execute models or prove artifact origin."}
+
     def audit_project(self, project_id: str) -> dict:
         """Check saved evidence without loading or executing any serialized model."""
         directory = self._directory(project_id)
@@ -654,12 +690,31 @@ class ProjectStore:
                                "detail": "Rows, labels and saved metrics match; " +
                                ("recorded prediction SHA-256 matches." if expected_digest else "no creation-time prediction SHA-256 was saved.")})
 
+        if (directory / "review_notes.json").is_file():
+            try:
+                if ids is None:
+                    raise ValueError("Dataset could not be validated, so review sample IDs cannot be checked.")
+                notes = self._validate_review_notes(self._read_review_notes(directory), set(ids), len(metadata["versions"]))
+            except (OSError, ValueError, KeyError, TypeError, UnicodeError) as error:
+                checks.append({"item": "Human sample reviews", "status": "failed", "detail": str(error)})
+            else:
+                checks.append({"item": "Human sample reviews", "status": "verified",
+                               "detail": f"{len(notes)} saved review records have valid fields and sample IDs; their authorship is not verified."})
+        if (directory / "candidate_decisions.json").is_file():
+            try:
+                events = self._decision_events(directory, len(metadata["versions"]))
+            except (OSError, ValueError, KeyError, TypeError, UnicodeError) as error:
+                checks.append({"item": "Human candidate decisions", "status": "failed", "detail": str(error)})
+            else:
+                checks.append({"item": "Human candidate decisions", "status": "verified",
+                               "detail": f"{len(events)} saved decisions have valid fields and version references; their authorship is not verified."})
+
         failed = sum(item["status"] == "failed" for item in checks)
         legacy = sum(item["status"] == "legacy" for item in checks)
         return {"project_id": project_id, "project_name": metadata["name"], "checked_at": _now(),
                 "status": "failed" if failed else "limited" if legacy else "verified",
                 "failed_count": failed, "legacy_count": legacy, "checks": checks, "dataset_profile": profile,
-                "note": "This checks saved bytes, alignment and metrics without executing models. It cannot prove the origin of an artifact or detect coordinated edits to both files and metadata."}
+                "note": "This checks saved bytes, alignment, metrics and mutable review record structure without executing models. It cannot prove authorship or artifact origin, or detect coordinated edits to both files and metadata."}
 
     def explanation_timeline(self, project_id: str) -> dict:
         """Cache bounded tabular explanation rankings for saved versions on demand."""

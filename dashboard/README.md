@@ -42,11 +42,21 @@ by Git. Later, choose the same project and upload one or more new trusted
 saved CSV before appending the batch; if one fails, none of that batch is saved.
 The total request size is limited to 200 MB by the local server.
 Restarting the local server preserves the project history.
+Expand **Check evidence across saved projects** to run an on-demand integrity
+check over every saved project. The board shows failed, limited and verified
+counts; filter by status or task, search names or IDs, and open a project's
+detailed checks. Download the full JSON or a CSV of the currently filtered
+rows. A damaged project's metadata is reported without stopping checks of the
+other projects. This board does not load or execute model files. Its result is
+a snapshot: run the checks again after changing saved files. API:
+`GET /api/projects/audit`.
 Expand **Check saved project evidence** for an on-demand audit of saved
 dataset, manifest, optional image ZIP, model bytes, and prediction snapshots.
 New projects include creation-time SHA-256 digests for all of these; legacy
 projects without a digest show limited verification. The audit also checks
 sample alignment and recomputes the headline metric from the saved rows.
+If present, human sample reviews and candidate decisions are checked for valid
+fields and version or sample references. Their authorship cannot be verified.
 It never loads model files or reruns predictions. Download the JSON audit to
 retain its detailed status. API: `GET /api/projects/{id}/audit`.
 In **Compare saved versions**, expand **Trace one sample through every version**

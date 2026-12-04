@@ -269,12 +269,18 @@ ZIP and restore it there as a separate project. The ZIP includes trusted model
 files, labelled data, images when supplied, and all saved version results; keep
 it private. Restoring requires confirming that its model files are trusted and
 is subject to the local 200 MB upload limit.
+Open **Check evidence across saved projects** for an on-demand integrity board
+over the saved workspaces. It isolates damaged projects, filters failed or
+limited checks, opens detailed findings, and exports full JSON or filtered CSV.
+The board does not load or run the models. Run it again after saved files change.
 Open **Check saved project evidence** to verify the stored dataset, manifest,
 optional images, each model file and each version's prediction snapshot. New
 projects record SHA-256 digests for these artifacts; older projects show
 **Limited verification** for files without creation-time digests. The check
 also verifies row alignment and recomputes the headline metric from saved
 predictions without loading model files. Download the audit JSON for a record.
+Saved human review notes and candidate decisions are also checked for valid
+structure and references when present; this does not verify their authorship.
 This is a local integrity check, not proof of artifact origin.
 Each version can have a short saved note describing the training or model change.
 Click **Compare saved versions** to compare the latest model with every earlier
