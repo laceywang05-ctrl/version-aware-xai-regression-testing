@@ -32,6 +32,15 @@
   const boardTask = document.querySelector("#project-board-task");
   const boardRefresh = document.querySelector("#project-board-refresh");
   const boardExport = document.querySelector("#project-board-export");
+  const auditBoardDetails = document.querySelector("#project-audit-board");
+  const auditBoardList = document.querySelector("#project-audit-board-list");
+  const auditBoardMessage = document.querySelector("#project-audit-board-message");
+  const auditBoardSearch = document.querySelector("#project-audit-board-search");
+  const auditBoardStatus = document.querySelector("#project-audit-board-status");
+  const auditBoardTask = document.querySelector("#project-audit-board-task");
+  const auditBoardRefresh = document.querySelector("#project-audit-board-refresh");
+  const auditBoardJson = document.querySelector("#project-audit-board-json");
+  const auditBoardCsv = document.querySelector("#project-audit-board-csv");
   const archivedNote = document.querySelector("#project-archived-note");
   const auditPanel = document.querySelector("#project-audit-panel");
   const auditContent = document.querySelector("#project-audit-content");
@@ -40,6 +49,8 @@
   let portfolioRequest = 0;
   let boardProjects = null;
   let boardRequest = 0;
+  let auditBoardReport = null;
+  let auditBoardRequest = 0;
   let historicalFiles = [];
   let newModelFiles = [];
   let decisionEvents = new AbortController();
@@ -101,6 +112,91 @@
     if (className) item.className = className;
     if (value !== undefined) item.textContent = value;
     return item;
+  }
+
+  function downloadAuditFile(contents, mime, filename) {
+    const url = URL.createObjectURL(new Blob([contents], { type: mime }));
+    const link = node("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function visibleAuditProjects() {
+    if (!auditBoardReport) return [];
+    const query = auditBoardSearch.value.trim().toLocaleLowerCase();
+    return auditBoardReport.projects.filter((project) =>
+      (!query || [project.name, project.id].some((value) => value.toLocaleLowerCase().includes(query))) &&
+      (!auditBoardTask.value || project.task === auditBoardTask.value) &&
+      (auditBoardStatus.value === "all" || auditBoardStatus.value === "attention" && project.status !== "verified" ||
+        project.status === auditBoardStatus.value));
+  }
+
+  function renderAuditBoard() {
+    if (!auditBoardReport) return;
+    const projects = visibleAuditProjects();
+    const counts = auditBoardReport.summary;
+    auditBoardMessage.textContent = `${counts.total} checked · ${counts.failed} failed · ${counts.limited} limited · ${counts.verified} verified. Checked ${new Date(auditBoardReport.checked_at).toLocaleString()}. ${auditBoardReport.note}`;
+    auditBoardList.replaceChildren();
+    auditBoardCsv.disabled = !projects.length;
+    if (!projects.length) {
+      auditBoardList.append(node("p", "table-note", counts.total ? "No projects match these filters." : "No saved projects yet."));
+      return;
+    }
+    for (const project of projects) {
+      const card = node("article", `project-audit-board-card project-audit-board-${project.status}`);
+      const heading = node("div", "project-board-head");
+      heading.append(node("strong", "", project.name), node("span", `project-audit-board-badge project-audit-board-badge-${project.status}`, project.status));
+      card.append(heading);
+      const facts = [project.task || "unreadable metadata", project.version_count == null ? "unknown versions" : `${project.version_count} saved versions`];
+      if (project.archived) facts.push("archived");
+      card.append(node("p", "project-portfolio-meta", facts.join(" · ")));
+      card.append(node("p", "table-note", `${project.failed_count} failed checks · ${project.legacy_count} older items without creation-time digests`));
+      if (project.problems.length) {
+        const issues = node("ul", "project-audit-board-problems");
+        project.problems.forEach((problem) => issues.append(node("li", "", `${problem.item}: ${problem.detail}`)));
+        if (project.additional_problem_count) issues.append(node("li", "", `Plus ${project.additional_problem_count} more failed checks. Open the project for details.`));
+        card.append(issues);
+      } else if (project.status === "limited") {
+        card.append(node("p", "table-note", "Saved files are readable, but older items have no upload-time digest."));
+      } else card.append(node("p", "table-note", "All saved evidence checks passed."));
+      if (project.task) {
+        const open = node("button", "secondary-action", "Open detailed checks →");
+        open.type = "button";
+        open.addEventListener("click", async () => {
+          open.disabled = true;
+          try {
+            picker.value = project.id;
+            renderProject(await request(`/api/projects/${encodeURIComponent(project.id)}`));
+            auditPanel.open = true;
+            auditPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+          } catch (error) { auditBoardMessage.textContent = error.message; }
+          finally { open.disabled = false; }
+        });
+        card.append(open);
+      }
+      auditBoardList.append(card);
+    }
+  }
+
+  async function refreshAuditBoard() {
+    const requestId = ++auditBoardRequest;
+    auditBoardMessage.textContent = "Checking saved project evidence…";
+    auditBoardRefresh.disabled = true;
+    try {
+      const report = await request("/api/projects/audit");
+      if (requestId !== auditBoardRequest) return;
+      auditBoardReport = report;
+      auditBoardJson.disabled = false;
+      renderAuditBoard();
+    } catch (error) {
+      if (requestId === auditBoardRequest) auditBoardMessage.textContent = error.message;
+    } finally {
+      if (requestId === auditBoardRequest) auditBoardRefresh.disabled = false;
+    }
   }
 
   function metric(version, task) {
@@ -2719,6 +2815,30 @@
     if (!picker.value) { selected = null; detail.hidden = true; return; }
     try { renderProject(await request(`/api/projects/${picker.value}`)); }
     catch (error) { message.textContent = error.message; }
+  });
+  auditBoardDetails.addEventListener("toggle", () => {
+    if (auditBoardDetails.open && auditBoardReport === null) refreshAuditBoard();
+  });
+  auditBoardRefresh.addEventListener("click", refreshAuditBoard);
+  [auditBoardSearch, auditBoardStatus, auditBoardTask].forEach((control) =>
+    control.addEventListener(control === auditBoardSearch ? "input" : "change", renderAuditBoard));
+  auditBoardJson.addEventListener("click", () => {
+    if (auditBoardReport) downloadAuditFile(JSON.stringify(auditBoardReport, null, 2), "application/json", "project-evidence-audit.json");
+  });
+  auditBoardCsv.addEventListener("click", () => {
+    if (!auditBoardReport) return;
+    const headers = ["Project ID", "Project", "Task", "Archived", "Saved versions", "Evidence status", "Failed checks", "Older unverified items", "Problems"];
+    const cell = (value) => {
+      const raw = String(value ?? "");
+      const safe = /^[=+@-]/.test(raw.trimStart()) && !/^-?\d+(\.\d+)?$/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replaceAll('"', '""')}"`;
+    };
+    const rows = visibleAuditProjects().map((project) => [project.id, project.name, project.task, project.archived,
+      project.version_count, project.status, project.failed_count, project.legacy_count,
+      [...project.problems.map((problem) => `${problem.item}: ${problem.detail}`),
+        ...(project.additional_problem_count ? [`${project.additional_problem_count} more failed checks`] : [])].join(" | ")]);
+    const csv = [headers, ...rows].map((row) => row.map(cell).join(",")).join("\r\n") + "\r\n";
+    downloadAuditFile("\ufeff" + csv, "text/csv;charset=utf-8", "project-evidence-audit-filtered.csv");
   });
   boardDetails.addEventListener("toggle", () => {
     if (boardDetails.open) refreshReviewBoard();

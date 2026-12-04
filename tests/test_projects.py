@@ -134,6 +134,49 @@ class ProjectStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "prediction SHA-256"):
             self.store.import_project(output.getvalue())
 
+    def test_cross_project_audit_isolates_damage_and_checks_human_records(self):
+        model = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        make_project = lambda name: self.store.create_project(name=name, task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("baseline.joblib", model_bytes(model)))
+        healthy = make_project("Healthy")
+        reviewed = make_project("Reviewed")
+        self.store.set_sample_review(reviewed["id"], "case-0", "needs_review", "Inspect this case")
+        damaged = make_project("Damaged")
+        (self.root / damaged["id"] / "review_notes.json").write_text('{"case-0": {"status": "invalid"}}')
+        (self.root / damaged["id"] / "candidate_decisions.json").write_text("not json")
+        unreadable = make_project("Unreadable")
+        (self.root / unreadable["id"] / "project.json").write_text("not json")
+        legacy = make_project("Legacy")
+        legacy_path = self.root / legacy["id"] / "project.json"
+        legacy_metadata = json.loads(legacy_path.read_text())
+        legacy_metadata.pop("manifest_sha256")
+        legacy_path.write_text(json.dumps(legacy_metadata))
+
+        with patch("joblib.load", side_effect=AssertionError("Audit must not execute models")):
+            report = self.store.audit_projects()
+        self.assertEqual(report["summary"], {"total": 5, "failed": 2, "limited": 1, "verified": 2})
+        by_id = {project["id"]: project for project in report["projects"]}
+        self.assertEqual(by_id[healthy["id"]]["status"], "verified")
+        self.assertEqual(by_id[reviewed["id"]]["status"], "verified")
+        self.assertEqual(by_id[legacy["id"]]["status"], "limited")
+        self.assertEqual(by_id[damaged["id"]]["failed_count"], 2)
+        self.assertEqual({issue["item"] for issue in by_id[damaged["id"]]["problems"]},
+                         {"Human sample reviews", "Human candidate decisions"})
+        self.assertIsNone(by_id[unreadable["id"]]["task"])
+        self.assertEqual(by_id[unreadable["id"]]["problems"][0]["item"], "Project metadata")
+        self.assertEqual(report["projects"][0]["status"], "failed")
+
+        handler_type = _handler_class(self.root / "unused.json", [], None, None, self.store)
+        route = handler_type.__new__(handler_type)
+        route.path = "/api/projects/audit"
+        route.wfile = BytesIO()
+        route.send_response = MagicMock()
+        route.send_header = MagicMock()
+        route.end_headers = MagicMock()
+        route.do_GET()
+        route.send_response.assert_called_once_with(200)
+        self.assertEqual(json.loads(route.wfile.getvalue())["summary"], report["summary"])
+
     def test_review_board_summarizes_saved_candidates_without_loading_models(self):
         dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
         tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
