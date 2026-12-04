@@ -235,8 +235,21 @@ show thumbnails from the saved image ZIP. The ZIP can contain previews for only
 some rows; rows without a saved preview show a dash. The pair detail is
 calculated from the saved prediction snapshots. Filter classification rows by
 correctness transition and actual class, or regression rows by improved versus
-worsened absolute error. Navigate through changed samples 100 at a time;
+worsened absolute error and actual target range. Navigate through changed
+samples 100 at a time;
 the summary above the table always describes the entire version pair.
+The latest-candidate check and pair detail also show accuracy by actual class
+for classification, or MAE by actual target range for regression. Each slice
+uses the same saved rows for both versions and displays changed-sample counts
+and an exploratory two-sided paired p-value, Holm-adjusted across displayed
+slices. The regression test uses only the direction of each absolute-error
+change, so it does not measure the size of an improvement. Small slices need
+careful interpretation. Selecting a slice filters the changed-sample table;
+the overall summary and paired evidence remain based on every saved row.
+For regression projects, the timeline includes an MAE trend for each target
+range across every saved version. Boundaries come from thirds of the fixed
+labelled dataset's true target values; equal values stay together, so fewer
+than three nonempty ranges may appear.
 Expand **Compare later versions with one baseline** to choose an earlier
 reference model and see every later version's accuracy change (percentage
 points) or MAE change relative to it. Negative MAE change is better. Each row

@@ -12,7 +12,7 @@ import pandas as pd
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
-from xai_regression.projects import ProjectStore, _compare_explanation_rankings, _holm_p_values, _paired_evidence, _regression_permutation_summary, _review_rows, _small_image_map
+from xai_regression.projects import ProjectStore, _compare_explanation_rankings, _holm_p_values, _paired_evidence, _regression_permutation_summary, _review_rows, _slice_diagnostics, _small_image_map, _target_slice_groups
 from xai_regression.server import _handler_class
 
 
@@ -47,6 +47,23 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(evidence["p_value"], 1.0)
         self.assertEqual(_holm_p_values([0.01, 0.04, 0.03]), [0.03, 0.06, 0.06])
         self.assertEqual(_holm_p_values([]), [])
+
+    def test_target_ranges_keep_ties_together_and_class_slices_adjust_p(self):
+        regression = [{"sample_id": str(i), "actual": actual, "prediction": actual}
+                      for i, actual in enumerate([0, 0, 0, 1, 1, 2])]
+        groups = _target_slice_groups(regression)
+        self.assertEqual([(item["id"], len(item["indices"])) for item in groups],
+                         [("low", 3), ("middle", 2), ("high", 1)])
+        self.assertEqual(sum(len(item["indices"]) for item in groups), len(regression))
+        self.assertEqual(len(_target_slice_groups([{**row, "actual": 1} for row in regression])), 1)
+        old = [{"sample_id": str(i), "actual": i % 2, "prediction": 0} for i in range(8)]
+        new = [{**row, "prediction": row["actual"]} for row in old]
+        by_class = {item["id"]: item for item in _slice_diagnostics("classification", old, new)}
+        self.assertEqual((by_class["1"]["improved"], by_class["1"]["regressed"]), (4, 0))
+        self.assertEqual(by_class["1"]["change"], 1.0)
+        self.assertEqual(by_class["1"]["p_value"], 0.125)
+        self.assertEqual(by_class["1"]["holm_p"], 0.25)
+        self.assertEqual(by_class["0"]["change"], 0.0)
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -271,6 +288,7 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual((result["samples"]["improved"], result["samples"]["regressed"]), (0, 4))
         self.assertEqual(result["paired_evidence"]["p_value"], 0.125)
         self.assertEqual(result["paired_evidence"]["metric_change"], result["metric"]["change"])
+        self.assertEqual({item["id"] for item in result["slices"]}, {"0", "1"})
         self.assertEqual(result["classes"][0]["label"], "1")
         self.assertEqual(result["classes"][0]["change"], -1.0)
         self.assertEqual(result["reviews"]["unresolved_count"], 1)
@@ -304,6 +322,7 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertTrue(result["metric"]["favors_candidate"])
         self.assertEqual((result["samples"]["improved"], result["samples"]["regressed"], result["samples"]["unchanged"]), (2, 1, 0))
         self.assertAlmostEqual(result["paired_evidence"]["metric_change"], result["metric"]["change"])
+        self.assertEqual({item["id"] for item in result["slices"]}, {"low", "middle", "high"})
         self.assertEqual(result["samples"]["regression_examples"][0]["sample_id"], "a")
         self.assertEqual(result["classes"], [])
 
@@ -1172,6 +1191,7 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(result["target_version"]["filename"], "tree.joblib")
         self.assertEqual(result["summary"], {"improved": 4, "regressed": 0, "prediction_agreement": 0.5})
         self.assertEqual(result["paired_evidence"]["p_value"], 0.125)
+        self.assertEqual(result["slices"][1]["holm_p"], 0.25)
         self.assertEqual(ProjectStore(self.root).compare(project["id"])["comparisons"][0]["holm_p"], 0.125)
         self.assertEqual(result["class_changes"][1]["change"], 1.0)
         self.assertEqual(result["sample_change_total"], 4)
@@ -1363,6 +1383,26 @@ class ProjectStoreTests(unittest.TestCase):
         detail = ProjectStore(self.root).compare_pair(project["id"], 1)
         self.assertEqual(detail["summary"], {"improved": 1, "regressed": 2})
         self.assertAlmostEqual(detail["paired_evidence"]["metric_change"], step["mae_change"])
+        trends = self.store.compare(project["id"])["target_trends"]
+        self.assertEqual([(item["id"], item["count"]) for item in trends],
+                         [("low", 1), ("middle", 1), ("high", 1)])
+        self.assertEqual([point["mae"] for point in trends[-1]["points"]], [1.0, 0.0])
+        high = self.store.compare_pair(project["id"], 1, target_slice="high")
+        self.assertEqual(high["sample_change_total"], 1)
+        self.assertEqual(high["sample_changes"][0]["sample_id"], "c")
+        self.assertEqual(high["paired_evidence"], detail["paired_evidence"])
+        handler_type = _handler_class(self.root / "unused.json", [], None, None, self.store)
+        route = handler_type.__new__(handler_type)
+        route.path = f"/api/projects/{project['id']}/pair?against=1&target_slice=high"
+        route.wfile = BytesIO()
+        route.send_response = MagicMock()
+        route.send_header = MagicMock()
+        route.end_headers = MagicMock()
+        route.do_GET()
+        route.send_response.assert_called_once_with(200)
+        self.assertEqual(json.loads(route.wfile.getvalue())["sample_changes"][0]["sample_id"], "c")
+        with self.assertRaisesRegex(ValueError, "Unknown target range"):
+            self.store.compare_pair(project["id"], 1, target_slice="missing")
         self.assertEqual(detail["sample_change_total"], 3)
         self.assertEqual(detail["sample_changes"][0]["sample_id"], "a")
         self.assertEqual(detail["sample_changes"][0]["error_change"], 1.0)

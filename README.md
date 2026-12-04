@@ -35,8 +35,9 @@ When a model changes from version `v1` to `v2`, prediction accuracy may remain a
 - Image classification with Integrated Gradients and Grad-CAM
 - Uploaded collections of two to five classification or regression models
 - Sample-level prediction, confidence and explanation diagnostics
-- Saved project timelines with cross-version prediction consensus, sample-level
-  disagreement filters, a CSV export of every version's prediction, and
+- Saved project timelines with class and target-range diagnostics,
+  cross-version prediction consensus, sample-level disagreement filters,
+  a CSV export of every version's prediction, and
   persistent per-sample review statuses and notes with filtered CSV export;
   review freshness flags predictions that changed after the last human review
 
