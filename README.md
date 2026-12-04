@@ -345,8 +345,15 @@ Tree SHAP and LIME calculations. Regression uses MAE permutation importance
 on up to 64 fixed rows, the first 50 features, and three deterministic shuffles
 per feature. All versions use the same rows and permutations. Their feature
 ranks are saved in the project backup. Compare ranks within one method;
-unsupported models show an availability reason. Image explanation histories
-are not covered by this project view.
+unsupported models show an availability reason. Image classification projects
+with `image_shape` can calculate a separate, fixed eight-sample explanation
+audit across every saved version. The view shows the original image when the
+project also contains an image ZIP, compact maps, per-sample cosine similarity,
+and a version trend against the saved baseline. Similarity is reported only
+for the same predicted class and the same explanation method; incompatible
+methods or missing maps show an availability reason. This small audit is
+descriptive, not an automatic drift verdict. The fixed-sample audit can be
+downloaded as CSV for every saved version.
 The panel reports each version's accuracy change (classification) or MAE
 change (regression), Spearman feature-rank correlation, and top-five positive
 feature overlap against the saved baseline. For regression it also charts the

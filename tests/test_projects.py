@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
 import joblib
@@ -12,7 +12,7 @@ import pandas as pd
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
-from xai_regression.projects import ProjectStore, _compare_explanation_rankings, _regression_permutation_summary, _review_rows
+from xai_regression.projects import ProjectStore, _compare_explanation_rankings, _regression_permutation_summary, _review_rows, _small_image_map
 from xai_regression.server import _handler_class
 
 
@@ -1031,13 +1031,57 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(first["rows"], 6)
         self.assertGreater(first["features"][0]["importance"], 0)
 
-    def test_image_shaped_project_does_not_run_tabular_explanations(self):
+    def test_image_explanation_timeline_aligns_versions_and_uses_cache(self):
         model = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
         manifest = json.dumps({"task": "classification", "label_column": "target", "id_column": "sample_id", "feature_columns": ["x"], "image_shape": [1, 1], "trusted_model_files": True}).encode()
         project = self.store.create_project(name="Image shaped", task="classification", dataset=self.dataset, manifest=manifest, model=("image.joblib", model_bytes(model)))
-        result = self.store.explanation_timeline(project["id"])
-        self.assertFalse(result["available"])
-        self.assertIn("Image explanations", result["reason"])
+        self.store.add_version(project["id"], ("image2.joblib", model_bytes(model)))
+        explanation = ([[[1.0]]] * 8, {"method": "tree_shap", "label": "Tree SHAP", "note": "Fixture"})
+        with patch("xai_regression.projects._model_explanations", return_value=explanation) as calculate:
+            result = self.store.explanation_timeline(project["id"])
+        self.assertEqual(calculate.call_count, 2)
+        self.assertTrue(result["available"])
+        self.assertEqual(result["kind"], "image")
+        self.assertEqual(result["sample_ids"], [f"case-{i}" for i in range(8)])
+        self.assertEqual(result["comparisons"][1]["comparable"], 8)
+        self.assertEqual(result["comparisons"][1]["mean_similarity"], 1.0)
+        with patch("xai_regression.projects.load_uploaded_model", side_effect=AssertionError("cache should avoid model loading")):
+            cached = ProjectStore(self.root).explanation_timeline(project["id"])
+        self.assertEqual(cached["comparisons"], result["comparisons"])
+        restored = ProjectStore(self.root / "restored").import_project(self.store.export_project(project["id"]))
+        with patch("xai_regression.projects.load_uploaded_model", side_effect=AssertionError("backup should retain cache")):
+            self.assertEqual(ProjectStore(self.root / "restored").explanation_timeline(restored["id"])["comparisons"], result["comparisons"])
+
+    def test_image_explanation_timeline_does_not_compare_different_methods(self):
+        model = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        manifest = json.dumps({"task": "classification", "label_column": "target", "id_column": "sample_id", "feature_columns": ["x"], "image_shape": [1, 1], "trusted_model_files": True}).encode()
+        project = self.store.create_project(name="Image methods", task="classification", dataset=self.dataset, manifest=manifest, model=("tree.joblib", model_bytes(model)))
+        self.store.add_version(project["id"], ("other.joblib", model_bytes(model)))
+        first = ([[[1.0]]] * 8, {"method": "tree_shap", "label": "Tree SHAP", "note": "Fixture"})
+        second = ([[[1.0]]] * 8, {"method": "pixel_occlusion", "label": "Pixel occlusion", "note": "Fixture"})
+        with patch("xai_regression.projects._model_explanations", side_effect=[first, second]):
+            result = self.store.explanation_timeline(project["id"])
+        self.assertEqual(result["comparisons"][1]["comparable"], 0)
+        self.assertIsNone(result["comparisons"][1]["mean_similarity"])
+        self.assertIn("not comparable", result["comparisons"][1]["reason"])
+
+    def test_image_explanation_timeline_omits_changed_prediction_maps(self):
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        manifest = json.dumps({"task": "classification", "label_column": "target", "id_column": "sample_id", "feature_columns": ["x"], "image_shape": [1, 1], "trusted_model_files": True}).encode()
+        project = self.store.create_project(name="Image classes", task="classification", dataset=self.dataset, manifest=manifest, model=("dummy.joblib", model_bytes(dummy)))
+        self.store.add_version(project["id"], ("tree.joblib", model_bytes(tree)))
+        explanation = ([[[1.0]]] * 8, {"method": "pixel_occlusion", "label": "Pixel occlusion", "note": "Fixture"})
+        with patch("xai_regression.projects._model_explanations", return_value=explanation):
+            result = self.store.explanation_timeline(project["id"])
+        self.assertEqual(result["comparisons"][1]["same_prediction"], 4)
+        self.assertEqual(result["comparisons"][1]["comparable"], 4)
+        self.assertEqual(result["comparisons"][1]["similarities"][4:], [None] * 4)
+
+    def test_image_map_is_bounded_and_rejects_invalid_values(self):
+        self.assertEqual(_small_image_map([[1.0, 2.0], [3.0, 4.0]]), [[1.0, 2.0], [3.0, 4.0]])
+        self.assertEqual(len(_small_image_map([[1.0] * 28 for _ in range(28)])), 8)
+        self.assertIsNone(_small_image_map([[float("nan")]]))
 
     def test_backup_rejects_changed_model_without_creating_project(self):
         baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)

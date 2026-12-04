@@ -97,8 +97,14 @@ accuracy or MAE change, Spearman rank correlation across all features, and overl
 between the top five nonzero features. Tied importances receive tied ranks.
 Constant rankings have no defined correlation and show a dash. These values
 are descriptive and are not an automatic explanation-regression decision.
-If a model does not support a method, the view shows why. Image-shaped inputs
-are not yet supported in this explanation timeline. Regression additionally
+If a model does not support a method, the view shows why. For image
+classification projects with `image_shape`, the same panel calculates a
+fixed eight-sample audit across saved versions. Select a target version to
+compare with the saved baseline; expand a sample to see its original image
+(when an image ZIP was saved) and both compact explanation maps. Cosine
+similarity appears only when the predicted class and explanation method match.
+The audit can be downloaded as CSV for all saved versions. It is descriptive
+and does not set a drift threshold. Regression additionally
 shows a baseline-versus-latest importance bar chart; negative importance can
 occur with sampling noise and is displayed numerically.
 Use **Download all feature ranks (CSV)** for every saved version's raw

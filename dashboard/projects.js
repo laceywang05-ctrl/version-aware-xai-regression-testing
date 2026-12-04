@@ -386,6 +386,10 @@
       container.append(node("p", "table-note", result.reason));
       return;
     }
+    if (result.kind === "image") {
+      renderImageExplanationTimeline(container, result);
+      return;
+    }
     container.append(node("p", "table-note", result.note));
     const versions = result.project.versions;
     const picker = node("label", "project-class-picker", "Explanation method");
@@ -516,6 +520,139 @@
       body.append(exportButton);
     };
     select.addEventListener("change", draw);
+    draw();
+  }
+
+  function renderImageExplanationTimeline(container, result) {
+    const versions = result.project.versions;
+    const baselineIndex = result.baseline_version - 1;
+    const baseline = versions[baselineIndex];
+    container.append(node("p", "table-note", result.note));
+    const controls = node("div", "project-image-audit-controls");
+    const targetLabel = node("label", "project-class-picker", "Compare baseline with version");
+    const targetSelect = node("select");
+    versions.forEach((version) => {
+      const option = node("option", "", `V${version.number} · ${version.filename}`);
+      option.value = String(version.number);
+      targetSelect.append(option);
+    });
+    targetSelect.value = String(versions.at(-1).number);
+    targetLabel.append(targetSelect);
+    const filterLabel = node("label", "project-class-picker", "Samples");
+    const filterSelect = node("select");
+    [["all", "All fixed samples"], ["same", "Same prediction"], ["changed", "Changed prediction"], ["comparable", "Comparable maps"]].forEach(([value, label]) => {
+      const option = node("option", "", label);
+      option.value = value;
+      filterSelect.append(option);
+    });
+    filterLabel.append(filterSelect);
+    controls.append(targetLabel, filterLabel);
+    container.append(controls);
+    const body = node("div", "project-image-audit-body");
+    container.append(body);
+    const drawMap = (heading, map) => {
+      const panel = node("div", "project-image-map-panel");
+      panel.append(node("strong", "", heading));
+      if (!Array.isArray(map) || !map.length || !Array.isArray(map[0])) {
+        panel.append(node("p", "table-note", "No explanation map for this model and sample."));
+        return panel;
+      }
+      const grid = node("div", "project-image-map");
+      grid.style.gridTemplateColumns = `repeat(${map[0].length}, minmax(0, 1fr))`;
+      const maximum = Math.max(...map.flat().map((value) => Math.abs(Number(value) || 0)), 0);
+      map.forEach((row) => row.forEach((value) => {
+        const cell = node("span", "project-image-map-cell");
+        const strength = maximum ? Math.abs(Number(value)) / maximum : 0;
+        cell.style.backgroundColor = Number(value) < 0 ? `rgba(232, 117, 60, ${0.1 + 0.8 * strength})` : `rgba(36, 133, 103, ${0.1 + 0.8 * strength})`;
+        cell.title = Number(value).toFixed(4);
+        grid.append(cell);
+      }));
+      panel.append(grid);
+      return panel;
+    };
+    const draw = () => {
+      body.replaceChildren();
+      const targetIndex = Number(targetSelect.value) - 1;
+      const target = versions[targetIndex];
+      const comparison = result.comparisons[targetIndex];
+      const baselineMaps = baseline.image_explanations;
+      const targetMaps = target.image_explanations;
+      const summary = node("div", "project-image-audit-summary");
+      [["Reference", `V${baseline.number} · ${baseline.filename}`], ["Selected", `V${target.number} · ${target.filename}`],
+        ["Same prediction", `${comparison.same_prediction}/${result.samples.length}`], ["Comparable maps", `${comparison.comparable}/${result.samples.length}`],
+        ["Mean map cosine", comparison.mean_similarity == null ? "—" : comparison.mean_similarity.toFixed(3)]].forEach(([label, value]) => {
+        const card = node("div", "project-image-audit-stat");
+        card.append(node("span", "", label), node("strong", "", value));
+        summary.append(card);
+      });
+      body.append(summary);
+      body.append(node("p", "table-note", `Methods: V${baseline.number} ${baselineMaps.label}; V${target.number} ${targetMaps.label}. ${comparison.reason || "Similarity is calculated only where both models predict the same class and both maps exist."}`));
+      const history = node("div", "project-image-audit-history");
+      history.append(node("h4", "", "Map similarity with saved baseline by version"));
+      result.comparisons.forEach((entry) => {
+        const line = node("div", "project-image-audit-history-line");
+        line.append(node("span", "", `V${entry.version}`));
+        const track = node("span", "project-image-audit-track");
+        const fill = node("span", "project-image-audit-fill");
+        fill.style.width = `${Math.max(0, entry.mean_similarity || 0) * 100}%`;
+        track.append(fill);
+        line.append(track, node("span", "", entry.mean_similarity == null ? "—" : entry.mean_similarity.toFixed(2)));
+        if (entry.reason) line.title = entry.reason;
+        history.append(line);
+      });
+      body.append(history);
+      const exportButton = node("button", "secondary-action", "Download fixed-sample image audit (CSV)");
+      exportButton.type = "button";
+      exportButton.addEventListener("click", () => {
+        const rows = [["sample_id", "actual", `baseline_V${baseline.number}_prediction`,
+          ...versions.flatMap((version) => [`V${version.number}_prediction`, `V${version.number}_method`, `V${version.number}_cosine_with_baseline`])]];
+        result.samples.forEach((sample, index) => rows.push([sample.sample_id, sample.actual, sample.predictions[baselineIndex],
+          ...versions.flatMap((version, position) => [sample.predictions[position], version.image_explanations.method,
+            result.comparisons[position].similarities[index] ?? ""])]));
+        const csvCell = (value) => {
+          const raw = String(value ?? "");
+          const safe = /^[=+@-]/.test(raw.trimStart()) && !/^-?\d+(\.\d+)?$/.test(raw) ? `'${raw}` : raw;
+          return `"${safe.replaceAll('"', '""')}"`;
+        };
+        const csv = rows.map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
+        const url = URL.createObjectURL(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" }));
+        const link = node("a");
+        link.href = url;
+        link.download = `project-${result.project.id.slice(0, 8)}-image-explanation-audit.csv`;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
+      body.append(exportButton);
+      const list = node("div", "project-image-audit-samples");
+      const entries = result.samples.map((sample, index) => ({ sample, index, similarity: comparison.similarities[index] }));
+      const filtered = entries.filter(({ sample, similarity }) => {
+        const same = sample.predictions[baselineIndex] === sample.predictions[targetIndex];
+        return filterSelect.value === "all" || (filterSelect.value === "same" && same) ||
+          (filterSelect.value === "changed" && !same) || (filterSelect.value === "comparable" && similarity != null);
+      }).sort((a, b) => (a.similarity ?? Infinity) - (b.similarity ?? Infinity));
+      if (!filtered.length) list.append(node("p", "table-note", "No fixed samples match this filter."));
+      filtered.forEach(({ sample, index, similarity }) => {
+        const detail = node("details", "project-image-audit-sample");
+        const heading = node("summary", "", `${sample.sample_id} · actual ${sample.actual} · V${baseline.number} ${sample.predictions[baselineIndex]} → V${target.number} ${sample.predictions[targetIndex]} · cosine ${similarity == null ? "—" : similarity.toFixed(3)}`);
+        detail.append(heading);
+        const content = node("div", "project-image-audit-images");
+        if (result.has_images) {
+          const image = node("img", "project-sample-image");
+          image.src = `/api/projects/${encodeURIComponent(result.project.id)}/image?${new URLSearchParams({ sample_id: sample.sample_id })}`;
+          image.alt = `Original image for ${sample.sample_id}`;
+          image.loading = "lazy";
+          content.append(image);
+        }
+        content.append(drawMap(`V${baseline.number} · ${baselineMaps.label}`, baselineMaps.maps[index]), drawMap(`V${target.number} · ${targetMaps.label}`, targetMaps.maps[index]));
+        detail.append(content);
+        list.append(detail);
+      });
+      body.append(list);
+    };
+    targetSelect.addEventListener("change", draw);
+    filterSelect.addEventListener("change", draw);
     draw();
   }
 
@@ -2053,7 +2190,7 @@
     const explanations = node("details", "project-baseline-panel");
     explanations.append(node("summary", "", "How did feature explanations change across versions?"));
     const explanationBody = node("div", "");
-    const explanationButton = node("button", "secondary-action", "Calculate and save explanation rankings");
+    const explanationButton = node("button", "secondary-action", "Calculate and save explanation history");
     explanationButton.type = "button";
     explanationButton.addEventListener("click", async () => {
       explanationButton.disabled = true;
@@ -2067,7 +2204,7 @@
         explanationButton.disabled = false;
       }
     });
-    explanations.append(node("p", "table-note", "Available for tabular classification and regression projects. Results are saved with this project and included in its backup. Models without a compatible method are marked unavailable."), explanationButton, explanationBody);
+    explanations.append(node("p", "table-note", "Tabular projects compare feature rankings. Image classification projects compare a fixed eight-sample map audit across saved versions. Results are saved with this project and included in its backup; incompatible methods are marked unavailable."), explanationButton, explanationBody);
     comparison.append(explanations);
     const baselinePanel = node("details", "project-baseline-panel");
     baselinePanel.append(node("summary", "", "Compare later versions with one baseline"));
