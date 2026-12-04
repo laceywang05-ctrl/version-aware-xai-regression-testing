@@ -345,6 +345,18 @@ button.project-slice-card:hover, button.project-slice-card:focus-visible, .proje
 .project-importance-track { height:.55rem; overflow:hidden; border-radius:1rem; background:#e2ebec; }
 .project-importance-fill { display:block; height:100%; border-radius:inherit; background:#9ab9c7; }
 .project-importance-fill.latest { background:#27816d; }
+.project-explanation-review { margin:1rem 0 1.5rem; padding:1rem; border:1px solid #cddfe4; border-radius:.9rem; background:#f8fbfc; }
+.project-explanation-review h4, .project-explanation-review h5 { margin:.2rem 0 .75rem; }
+.project-explanation-review-controls { display:flex; gap:.8rem; flex-wrap:wrap; margin-bottom:1rem; }
+.project-explanation-review-controls .project-class-picker { flex:1; min-width:12rem; max-width:24rem; }
+.project-explanation-review-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(10rem,1fr)); gap:.6rem; }
+.project-explanation-review-stat { display:grid; gap:.3rem; padding:.7rem; border:1px solid #d5e3e8; border-radius:.6rem; background:#fff; }
+.project-explanation-review-stat span { color:var(--muted); font-size:.8rem; }
+.project-explanation-review-stat strong { overflow-wrap:anywhere; }
+.project-explanation-trend { margin:1rem 0; padding:.8rem; border:1px solid #d5e3e8; border-radius:.7rem; background:#fff; }
+.project-explanation-trend-row { display:grid; grid-template-columns:3rem minmax(4rem,1fr) 3rem; gap:.55rem; align-items:center; margin:.3rem 0; font-variant-numeric:tabular-nums; }
+.project-explanation-trend-track { display:block; height:.65rem; border-radius:1rem; background:#e2ebec; overflow:hidden; }
+.project-explanation-trend-fill { display:block; height:100%; background:#248567; }
 .project-sample-image { display:block; width:56px; height:56px; object-fit:contain; border:1px solid #d5e3e8; border-radius:.4rem; background:#fff; }
 .project-sample-filters, .project-sample-pages { display:flex; gap:.8rem; align-items:end; flex-wrap:wrap; margin:.9rem 0; }
 .project-sample-filters label { display:grid; gap:.3rem; font-weight:700; }

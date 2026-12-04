@@ -546,7 +546,128 @@
     picker.append(select);
     container.append(picker);
     const body = node("div", "");
+    const review = node("section", "project-explanation-review");
+    const referencePicker = node("label", "project-class-picker", "Reference version");
+    const referenceSelect = node("select");
+    const targetPicker = node("label", "project-class-picker", "Compare with");
+    const targetSelect = node("select");
+    versions.forEach((version) => {
+      [referenceSelect, targetSelect].forEach((control) => {
+        const option = node("option", "", `V${version.number} · ${version.filename}`);
+        option.value = String(version.number);
+        control.append(option);
+      });
+    });
+    referenceSelect.value = String(result.baseline_version);
+    targetSelect.value = String(versions.at(-1).number);
+    referencePicker.append(referenceSelect);
+    targetPicker.append(targetSelect);
+    const reviewControls = node("div", "project-explanation-review-controls");
+    reviewControls.append(referencePicker, targetPicker);
+    const reviewBody = node("div");
+    review.append(node("h4", "", "Inspect any two saved versions"), reviewControls, reviewBody);
+    container.append(review);
     container.append(body);
+    let reviewRequest = 0;
+    const drawReview = async () => {
+      const current = ++reviewRequest;
+      reviewBody.replaceChildren(node("p", "table-note", "Checking saved explanation rankings…"));
+      if (versions.length < 2 || referenceSelect.value === targetSelect.value) {
+        reviewBody.replaceChildren(node("p", "table-note", "Choose two different versions."));
+        return;
+      }
+      try {
+        const params = new URLSearchParams({ reference: referenceSelect.value, target: targetSelect.value, method: select.value });
+        const evidence = await request(`/api/projects/${result.project.id}/explanation-review?${params}`);
+        if (current !== reviewRequest) return;
+        reviewBody.replaceChildren();
+        const comparison = evidence.comparison;
+        const metricChange = evidence.metric === "accuracy" ? evidence.metric_change * 100 : evidence.metric_change;
+        const metricText = `${metricChange > 0 ? "+" : ""}${metricChange.toFixed(evidence.metric === "accuracy" ? 1 : 3)} ${evidence.metric === "accuracy" ? "pp accuracy" : "MAE"}`;
+        const stat = node("div", "project-explanation-review-stats");
+        const tile = (label, value) => {
+          const block = node("div", "project-explanation-review-stat");
+          block.append(node("span", "", label), node("strong", "", value));
+          return block;
+        };
+        stat.append(tile("Model metric change", metricText));
+        stat.append(tile("Feature rank correlation", comparison.available && comparison.rank_correlation !== null ? comparison.rank_correlation.toFixed(2) : "—"));
+        stat.append(tile("Top-five features shared", comparison.available && comparison.top_feature_total !== null ? `${comparison.top_feature_overlap}/${comparison.top_feature_total}` : "—"));
+        reviewBody.append(stat);
+        if (!comparison.available) {
+          reviewBody.append(node("p", "table-note", comparison.reason));
+          return;
+        }
+        const topChange = node("p", "table-note", `Entered top five: ${evidence.entered_top_five.join(", ") || "none"}. Left top five: ${evidence.left_top_five.join(", ") || "none"}.`);
+        reviewBody.append(topChange);
+        const trend = node("div", "project-explanation-trend");
+        trend.append(node("h5", "", `Every version compared with V${evidence.reference_version}`));
+        evidence.trend.forEach((entry) => {
+          const line = node("div", "project-explanation-trend-row");
+          line.append(node("span", "", `V${entry.version}`));
+          const track = node("span", "project-explanation-trend-track");
+          const fill = node("span", "project-explanation-trend-fill");
+          fill.style.width = `${entry.available && entry.rank_correlation !== null ? Math.max(0, (entry.rank_correlation + 1) / 2 * 100) : 0}%`;
+          track.append(fill);
+          line.append(track, node("span", "", entry.available && entry.rank_correlation !== null ? entry.rank_correlation.toFixed(2) : "—"));
+          trend.append(line);
+        });
+        trend.append(node("p", "table-note", "Bar positions map rank correlation from −1 (empty) to +1 (full). A blank value means the comparison is unavailable or all importance values are tied."));
+        reviewBody.append(trend);
+        const featured = evidence.feature_movements.filter((item) => item.reference_rank <= 5 || item.target_rank <= 5)
+          .sort((a, b) => Math.min(a.reference_rank, a.target_rank) - Math.min(b.reference_rank, b.target_rank));
+        const maximum = Math.max(0, ...featured.flatMap((item) => [Math.abs(item.reference_importance), Math.abs(item.target_importance)]));
+        const chart = node("div", "project-importance-comparison");
+        chart.append(node("h5", "", "Top-feature importance for the selected pair"));
+        chart.append(node("p", "table-note", "Values are compared within the selected explanation method. Bars show magnitude; signed values remain visible for permutation importance."));
+        featured.forEach((item) => {
+          const feature = node("div", "project-importance-feature");
+          feature.append(node("strong", "", item.feature));
+          [[evidence.reference_version, item.reference_importance, "baseline"], [evidence.target_version, item.target_importance, "latest"]].forEach(([version, value, kind]) => {
+            const line = node("div", "project-importance-line");
+            const track = node("span", "project-importance-track");
+            const fill = node("span", `project-importance-fill ${kind}`);
+            fill.style.width = `${maximum > 0 ? Math.abs(value) / maximum * 100 : 0}%`;
+            track.append(fill);
+            line.append(node("span", "", `V${version}`), track, node("span", "", value.toFixed(3)));
+            feature.append(line);
+          });
+          chart.append(feature);
+        });
+        reviewBody.append(chart);
+        const movers = evidence.feature_movements.filter((item) => item.rank_gain !== 0).slice(0, 10);
+        const table = node("table", "comparison-table");
+        const header = node("tr");
+        ["Feature", `V${evidence.reference_version} rank`, `V${evidence.target_version} rank`, "Rank gain"].forEach((label) => header.append(node("th", "", label)));
+        table.append(header);
+        movers.forEach((item) => {
+          const row = node("tr");
+          row.append(node("td", "", item.feature), node("td", "", String(item.reference_rank)), node("td", "", String(item.target_rank)),
+            node("td", item.rank_gain > 0 ? "project-gain" : "project-loss", `${item.rank_gain > 0 ? "+" : ""}${item.rank_gain}`));
+          table.append(row);
+        });
+        const scroll = node("div", "table-scroll");
+        scroll.append(table);
+        reviewBody.append(node("h5", "", "Largest feature rank changes"), movers.length ? scroll : node("p", "table-note", "No feature ranks changed."), node("p", "table-note", evidence.note));
+        const exportButton = node("button", "secondary-action", "Download this version review (CSV)");
+        exportButton.type = "button";
+        exportButton.addEventListener("click", () => {
+          const cell = (value) => {
+            const raw = String(value ?? "");
+            const safe = /^[=+@-]/.test(raw.trimStart()) && !/^-?\d+(\.\d+)?$/.test(raw) ? `'${raw}` : raw;
+            return `"${safe.replaceAll('"', '""')}"`;
+          };
+          const rows = [["Method", "Reference version", "Target version", "Feature", "Reference rank", "Target rank", "Rank gain", "Reference importance", "Target importance"]];
+          evidence.feature_movements.forEach((item) => rows.push([evidence.method, evidence.reference_version, evidence.target_version,
+            item.feature, item.reference_rank, item.target_rank, item.rank_gain, item.reference_importance, item.target_importance]));
+          downloadAuditFile("\ufeff" + rows.map((row) => row.map(cell).join(",")).join("\r\n") + "\r\n", "text/csv;charset=utf-8",
+            `project-${result.project.id.slice(0, 8)}-${evidence.method}-v${evidence.reference_version}-v${evidence.target_version}.csv`);
+        });
+        reviewBody.append(exportButton);
+      } catch (error) {
+        if (current === reviewRequest) reviewBody.replaceChildren(node("p", "project-loss", `Could not review explanations: ${error.message}`));
+      }
+    };
     const draw = () => {
       body.replaceChildren();
       const method = select.value;
@@ -662,8 +783,11 @@
       });
       body.append(exportButton);
     };
-    select.addEventListener("change", draw);
+    select.addEventListener("change", () => { draw(); drawReview(); });
+    referenceSelect.addEventListener("change", drawReview);
+    targetSelect.addEventListener("change", drawReview);
     draw();
+    if (versions.length > 1) drawReview();
   }
 
   function renderImageExplanationTimeline(container, result) {

@@ -102,7 +102,7 @@ regression, a green or orange bar shows the magnitude of the MAE change on a
 shared scale. Higher accuracy and lower MAE are better; chart axes show the
 plotted range.
 For tabular projects, expand **How did feature explanations change across
-versions?** and click **Calculate and save explanation rankings**.
+versions?** and click **Calculate and save explanation history**.
 Classification offers Tree SHAP and LIME; regression offers MAE permutation
 importance. Tree SHAP uses at most 50 rows, LIME uses 8 deterministic rows,
 and regression uses up to 64 fixed rows, 50 features, and three deterministic
@@ -114,6 +114,16 @@ accuracy or MAE change, Spearman rank correlation across all features, and overl
 between the top five nonzero features. Tied importances receive tied ranks.
 Constant rankings have no defined correlation and show a dash. These values
 are descriptive and are not an automatic explanation-regression decision.
+The new **Inspect any two saved versions** view lets you choose a reference
+and target in either order. It shows the model metric difference, the selected
+method's rank correlation and top-five overlap, which features entered or left
+the top five, and the largest feature rank moves. A compact chart compares
+every saved version's feature ranking with the chosen reference. Positive rank
+gain means a feature moved toward rank 1. Switching versions reads the verified
+saved explanations and does not load or execute model files again. A missing
+method is shown as unavailable rather than silently replaced by another method.
+The selected pair's importance bars and full feature-rank changes can be
+downloaded as a CSV review.
 If a model does not support a method, the view shows why. For image
 classification projects with `image_shape`, the same panel calculates a
 fixed eight-sample audit across saved versions. Select a target version to

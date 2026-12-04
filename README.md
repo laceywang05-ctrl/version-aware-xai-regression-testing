@@ -388,6 +388,10 @@ change (regression), Spearman feature-rank correlation, and top-five positive
 feature overlap against the saved baseline. For regression it also charts the
 baseline and latest feature importances. A negative MAE change is an
 improvement; a negative permutation importance may reflect sampling noise.
+You can also select any two saved tabular versions to inspect their direct
+metric and feature-rank changes, plus a whole-timeline similarity chart against
+the chosen reference. This review reuses validated cached explanations after
+the first calculation, without loading model files again.
 Download all feature ranks and raw values as CSV from the same panel.
 These describe explanation changes; no automatic drift threshold is applied.
 Earlier one-off uploads were not saved and need their original files
