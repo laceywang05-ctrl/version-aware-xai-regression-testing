@@ -272,6 +272,15 @@
 .project-pair-detail h4 { overflow-wrap:anywhere; }
 .project-gain { color:#168060; font-weight:800; }
 .project-loss { color:#b84a23; font-weight:800; }
+.project-importance-comparison { margin:1.2rem 0; padding:1rem; border:1px solid #cddfe4; border-radius:.9rem; background:#f8fbfc; }
+.project-importance-comparison h4 { margin:0 0 .3rem; }
+.project-importance-feature { display:grid; gap:.3rem; margin:.85rem 0; }
+.project-importance-feature strong { overflow-wrap:anywhere; }
+.project-importance-line { display:grid; grid-template-columns:2.5rem minmax(4rem,1fr) 4.5rem; gap:.55rem; align-items:center; font-variant-numeric:tabular-nums; }
+.project-importance-line > :last-child { text-align:right; }
+.project-importance-track { height:.55rem; overflow:hidden; border-radius:1rem; background:#e2ebec; }
+.project-importance-fill { display:block; height:100%; border-radius:inherit; background:#9ab9c7; }
+.project-importance-fill.latest { background:#27816d; }
 .project-sample-image { display:block; width:56px; height:56px; object-fit:contain; border:1px solid #d5e3e8; border-radius:.4rem; background:#fff; }
 .project-sample-filters, .project-sample-pages { display:flex; gap:.8rem; align-items:end; flex-wrap:wrap; margin:.9rem 0; }
 .project-sample-filters label { display:grid; gap:.3rem; font-weight:700; }
