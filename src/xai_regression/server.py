@@ -447,6 +447,7 @@ def _handler_class(
                             segments[2], int(earlier), int(requested) if requested else None,
                             status=parameters.get("status", [None])[0],
                             class_label=parameters.get("class", [None])[0],
+                            target_slice=parameters.get("target_slice", [None])[0],
                             offset=int(parameters.get("offset", [0])[0]),
                             limit=int(parameters.get("limit", [100])[0]),
                         )
