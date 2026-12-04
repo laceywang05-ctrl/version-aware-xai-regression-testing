@@ -16,7 +16,7 @@ from uuid import uuid4
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 import numpy as np
-from scipy.stats import spearmanr
+from scipy.stats import rankdata, spearmanr
 from sklearn.metrics import f1_score
 
 from xai_regression.provenance import artifact_fingerprint
@@ -883,6 +883,60 @@ class ProjectStore:
                     "baseline_version": baseline["number"], "comparisons": comparisons,
                     "note": ("Permutation importance uses up to 64 fixed rows, the first 50 features, and 3 deterministic shuffles per feature for every version. Values are MAE increases after shuffling; compare rankings and inspect the MAE change against the saved baseline."
                              if regression else "Rankings use the same saved dataset and feature order. Tree SHAP uses up to 50 rows; LIME uses up to 8 rows with deterministic sampling. Compare rankings within one method, not raw values across methods.")}
+
+    def explanation_review(self, project_id: str, reference: int, target: int, method: str) -> dict:
+        """Compare two saved tabular explanations and all versions against the reference."""
+        timeline = self.explanation_timeline(project_id)
+        if not timeline.get("available") or timeline.get("kind") == "image":
+            raise ValueError("Version feature review requires a tabular project.")
+        versions = timeline["project"]["versions"]
+        if method not in timeline["methods"]:
+            raise ValueError("Choose an available explanation method.")
+        if reference < 1 or target < 1 or reference > len(versions) or target > len(versions) or reference == target:
+            raise ValueError("Choose two different saved versions in this project.")
+        first, second = versions[reference - 1], versions[target - 1]
+        first_summary = first["explanations"][method]
+        second_summary = second["explanations"][method]
+        comparison = _compare_explanation_rankings(first_summary, second_summary)
+        metric_name = "mae" if timeline["project"]["task"] == "regression" else "accuracy"
+        metric_change = float(second["metrics"][metric_name] - first["metrics"][metric_name])
+        trend = []
+        for version in versions:
+            trend.append({
+                "version": version["number"], "filename": version["filename"],
+                f"{metric_name}_change": float(version["metrics"][metric_name] - first["metrics"][metric_name]),
+                **_compare_explanation_rankings(first_summary, version["explanations"][method]),
+            })
+        movements = []
+        entered, left = [], []
+        if comparison["available"]:
+            first_features = first_summary["features"]
+            second_features = second_summary["features"]
+            first_values = {item["feature"]: float(item["importance"]) for item in first_features}
+            second_values = {item["feature"]: float(item["importance"]) for item in second_features}
+            names = sorted(first_values)
+            first_ranks = dict(zip(names, (float(rank) for rank in rankdata([-first_values[name] for name in names], method="average"))))
+            second_ranks = dict(zip(names, (float(rank) for rank in rankdata([-second_values[name] for name in names], method="average"))))
+            first_top = {item["feature"] for item in first_features if float(item["importance"]) > 0}
+            second_top = {item["feature"] for item in second_features if float(item["importance"]) > 0}
+            first_top = set(sorted(first_top, key=lambda name: (-first_values[name], name))[:5])
+            second_top = set(sorted(second_top, key=lambda name: (-second_values[name], name))[:5])
+            entered = sorted(second_top - first_top, key=lambda name: second_ranks[name])
+            left = sorted(first_top - second_top, key=lambda name: first_ranks[name])
+            movements = [{
+                "feature": name, "reference_rank": first_ranks[name], "target_rank": second_ranks[name],
+                "rank_gain": first_ranks[name] - second_ranks[name],
+                "reference_importance": first_values[name], "target_importance": second_values[name],
+            } for name in first_ranks]
+            movements.sort(key=lambda item: (-abs(item["rank_gain"]), item["target_rank"], item["feature"]))
+        return {
+            "reference_version": reference, "target_version": target, "reference_name": first["filename"],
+            "target_name": second["filename"], "method": method, "metric": metric_name,
+            "metric_change": metric_change, "comparison": comparison, "trend": trend,
+            "feature_movements": movements, "entered_top_five": entered, "left_top_five": left,
+            "note": "Rank gain is reference rank minus target rank; positive values move toward rank 1. Tied importance values share their average rank. "
+                    "Rank association and top-five overlap are descriptive, not significance tests.",
+        }
 
     def _image_explanation_timeline(self, directory: Path, metadata: dict, contract,
                                     features, labels, *, refresh: bool = False) -> dict:

@@ -453,6 +453,14 @@ def _handler_class(
                         return
                     elif len(segments) == 4 and segments[3] == "explanations":
                         result = project_store.explanation_timeline(segments[2])
+                    elif len(segments) == 4 and segments[3] == "explanation-review":
+                        parameters = parse_qs(parsed.query)
+                        reference = parameters.get("reference", [None])[0]
+                        target = parameters.get("target", [None])[0]
+                        method = parameters.get("method", [None])[0]
+                        if reference is None or target is None or method is None:
+                            raise ValueError("Choose a reference version, target version, and explanation method.")
+                        result = project_store.explanation_review(segments[2], int(reference), int(target), method)
                     elif len(segments) == 4 and segments[3] == "pair":
                         parameters = parse_qs(parsed.query)
                         earlier = parameters.get("against", [None])[0]
