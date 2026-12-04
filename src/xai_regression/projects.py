@@ -145,6 +145,12 @@ def _holm_p_values(values: list[float]) -> list[float]:
     return adjusted
 
 
+def _prediction_digest(rows: list[dict]) -> str:
+    """Hash the saved prediction content independently of JSON whitespace."""
+    payload = json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def _target_slice_groups(rows: list[dict]) -> list[dict]:
     """Stable target-value thirds; equal target values always stay together."""
     values = np.asarray([float(row["actual"]) for row in rows], dtype=float)
@@ -535,6 +541,126 @@ class ProjectStore:
     def get_project(self, project_id: str) -> dict:
         return self._read(self._directory(project_id))
 
+    def audit_project(self, project_id: str) -> dict:
+        """Check saved evidence without loading or executing any serialized model."""
+        directory = self._directory(project_id)
+        metadata = self._read(directory)
+        checks = []
+
+        def check_file(filename: str, label: str, expected: str | None, *, record_unhashed: bool = True) -> bytes | None:
+            path = directory / filename
+            if not path.is_file():
+                checks.append({"item": label, "status": "failed", "detail": f"Missing {filename}."})
+                return None
+            try:
+                payload = path.read_bytes()
+            except OSError as error:
+                checks.append({"item": label, "status": "failed", "detail": f"Could not read {filename}: {error}."})
+                return None
+            actual = hashlib.sha256(payload).hexdigest()
+            if expected and actual != expected:
+                checks.append({"item": label, "status": "failed", "detail": "Saved bytes differ from the recorded SHA-256.",
+                               "expected_sha256": expected, "actual_sha256": actual})
+            elif expected:
+                checks.append({"item": label, "status": "verified", "detail": f"SHA-256 matches; {len(payload)} bytes.", "sha256": actual})
+            elif record_unhashed:
+                checks.append({"item": label, "status": "legacy", "detail": f"File exists ({len(payload)} bytes); no upload-time SHA-256 was saved."})
+            return payload
+
+        dataset_meta = metadata.get("dataset", {})
+        dataset = check_file("dataset.csv", "Labelled dataset", dataset_meta.get("sha256"))
+        manifest = check_file("manifest.json", "Column manifest", metadata.get("manifest_sha256"))
+        images = None
+        if metadata.get("images_sha256") or (directory / "images.zip").exists():
+            images = check_file("images.zip", "Sample image archive", metadata.get("images_sha256"))
+            if images is not None:
+                try:
+                    with ZipFile(BytesIO(images)) as archive:
+                        damaged = archive.testzip()
+                    if damaged:
+                        raise ValueError(f"Damaged ZIP member: {damaged}.")
+                except (BadZipFile, OSError, ValueError) as error:
+                    checks.append({"item": "Sample image archive structure", "status": "failed", "detail": str(error)})
+                else:
+                    checks.append({"item": "Sample image archive structure", "status": "verified", "detail": "ZIP members passed CRC checks."})
+
+        ids = actual_labels = None
+        profile = None
+        if dataset is not None and manifest is not None:
+            try:
+                _, features, labels, ids = _features_and_labels(
+                    metadata["task"], (dataset_meta["filename"], dataset), manifest
+                )
+                actual_labels = [float(value) if metadata["task"] == "regression" else str(_json_value(value)) for value in labels]
+                if len(ids) != metadata["sample_count"] or len(features.columns) != metadata["feature_count"]:
+                    raise ValueError("Dataset dimensions differ from saved project metadata.")
+                profile = {"samples": len(ids), "features": len(features.columns), "task": metadata["task"]}
+                if metadata["task"] == "classification":
+                    profile["classes"] = [{"label": label, "count": count} for label, count in sorted(Counter(actual_labels).items())]
+                else:
+                    values = np.asarray(actual_labels, dtype=float)
+                    if not np.isfinite(values).all():
+                        raise ValueError("Regression targets contain non-finite values.")
+                    profile["targets"] = {"minimum": float(values.min()), "median": float(np.median(values)),
+                                          "maximum": float(values.max())}
+            except (KeyError, TypeError, ValueError, UnicodeError) as error:
+                checks.append({"item": "Dataset and manifest alignment", "status": "failed", "detail": str(error)})
+                ids = actual_labels = None
+            else:
+                checks.append({"item": "Dataset and manifest alignment", "status": "verified",
+                               "detail": f"{len(ids)} labelled rows and {len(features.columns)} feature columns match metadata."})
+
+        for version in metadata.get("versions", []):
+            number = version["number"]
+            fingerprint = version.get("fingerprint", {})
+            check_file(f"v{number}.joblib", f"V{number} model · {version['filename']}", fingerprint.get("sha256"))
+            snapshot_name = f"v{number}_predictions.json"
+            snapshot = check_file(snapshot_name, f"V{number} prediction file", None, record_unhashed=False)
+            if snapshot is None:
+                continue
+            try:
+                rows = json.loads(snapshot)["rows"]
+                if not isinstance(rows, list) or not rows:
+                    raise ValueError("Prediction rows are missing or empty.")
+                if ids is None or actual_labels is None:
+                    raise ValueError("Dataset could not be validated, so prediction alignment cannot be checked.")
+                if len(rows) != len(ids) or any(
+                    not isinstance(row, dict) or row.get("sample_id") != sample_id or row.get("actual") != actual or "prediction" not in row
+                    for row, sample_id, actual in zip(rows, ids, actual_labels)
+                ):
+                    raise ValueError("Prediction rows are not aligned with the saved dataset.")
+                expected_digest = version.get("prediction_sha256")
+                digest = _prediction_digest(rows)
+                if expected_digest and digest != expected_digest:
+                    raise ValueError("Prediction content differs from the recorded SHA-256.")
+                if metadata["task"] == "classification":
+                    predicted_labels = [str(row["prediction"]) for row in rows]
+                    computed_metrics = {
+                        "accuracy": sum(predicted == actual for predicted, actual in zip(predicted_labels, actual_labels)) / len(rows),
+                        "macro_f1": float(f1_score(actual_labels, predicted_labels, average="macro", zero_division=0)),
+                    }
+                else:
+                    predicted = np.asarray([float(row["prediction"]) for row in rows], dtype=float)
+                    if not np.isfinite(predicted).all():
+                        raise ValueError("Regression predictions contain non-finite values.")
+                    computed_metrics = _regression_metrics(np.asarray(actual_labels, dtype=float), predicted)
+                if any(not np.isclose(actual_metric, version["metrics"][name], rtol=1e-8, atol=1e-10)
+                       for name, actual_metric in computed_metrics.items()):
+                    raise ValueError("Predictions do not reproduce the saved metrics.")
+            except (KeyError, TypeError, ValueError, OverflowError, UnicodeError, json.JSONDecodeError) as error:
+                checks.append({"item": f"V{number} prediction evidence", "status": "failed", "detail": str(error)})
+            else:
+                checks.append({"item": f"V{number} prediction evidence", "status": "verified" if expected_digest else "legacy",
+                               "detail": "Rows, labels and saved metrics match; " +
+                               ("recorded prediction SHA-256 matches." if expected_digest else "no creation-time prediction SHA-256 was saved.")})
+
+        failed = sum(item["status"] == "failed" for item in checks)
+        legacy = sum(item["status"] == "legacy" for item in checks)
+        return {"project_id": project_id, "project_name": metadata["name"], "checked_at": _now(),
+                "status": "failed" if failed else "limited" if legacy else "verified",
+                "failed_count": failed, "legacy_count": legacy, "checks": checks, "dataset_profile": profile,
+                "note": "This checks saved bytes, alignment and metrics without executing models. It cannot prove the origin of an artifact or detect coordinated edits to both files and metadata."}
+
     def explanation_timeline(self, project_id: str) -> dict:
         """Cache bounded tabular explanation rankings for saved versions on demand."""
         with self._lock:
@@ -713,6 +839,8 @@ class ProjectStore:
                 if artifact_fingerprint(metadata["dataset"]["filename"], dataset) != metadata["dataset"]:
                     raise ValueError("Project dataset fingerprint does not match its metadata.")
                 manifest = archive.read("manifest.json")
+                if metadata.get("manifest_sha256") and hashlib.sha256(manifest).hexdigest() != metadata["manifest_sha256"]:
+                    raise ValueError("Project manifest SHA-256 does not match its metadata.")
                 _, _, labels, ids = _features_and_labels(metadata["task"], (metadata["dataset"]["filename"], dataset), manifest)
                 if len(ids) != metadata.get("sample_count"):
                     raise ValueError("Project sample count does not match its dataset.")
@@ -737,8 +865,14 @@ class ProjectStore:
                         for row, sample_id, label in zip(rows, ids, actual)
                     ):
                         raise ValueError(f"V{index} predictions are not aligned to the dataset.")
+                    if version.get("prediction_sha256") and _prediction_digest(rows) != version["prediction_sha256"]:
+                        raise ValueError(f"V{index} prediction SHA-256 does not match its metadata.")
                 if "images.zip" in names:
+                    if metadata.get("images_sha256") and hashlib.sha256(archive.read("images.zip")).hexdigest() != metadata["images_sha256"]:
+                        raise ValueError("Project image archive SHA-256 does not match its metadata.")
                     load_uploaded_images(archive.read("images.zip"), "images.zip")
+                elif metadata.get("images_sha256"):
+                    raise ValueError("Project image archive is missing.")
                 restored = {**metadata, "id": uuid4().hex, "name": _safe_name(metadata["name"])}
                 with self._lock:
                     with TemporaryDirectory(dir=self.root) as temporary:
@@ -967,10 +1101,14 @@ class ProjectStore:
         project_id = uuid4().hex
         created = _now()
         versions = [
-            {"number": number, "filename": item[0], "created_at": created, "fingerprint": artifact_fingerprint(*item), "metrics": score["metrics"], "class_metrics": score["class_metrics"]}
+            {"number": number, "filename": item[0], "created_at": created, "fingerprint": artifact_fingerprint(*item), "metrics": score["metrics"], "class_metrics": score["class_metrics"],
+             "prediction_sha256": _prediction_digest(score["predictions"])}
             for number, (item, score) in enumerate(zip(models, scores), start=1)
         ]
-        metadata = {"id": project_id, "name": name, "task": task, "created_at": created, "dataset": artifact_fingerprint(*dataset), "sample_count": len(ids), "feature_count": len(features.columns), "baseline_version": 1, "versions": versions}
+        metadata = {"id": project_id, "name": name, "task": task, "created_at": created, "dataset": artifact_fingerprint(*dataset),
+                    "manifest_sha256": hashlib.sha256(manifest).hexdigest(),
+                    "images_sha256": hashlib.sha256(images[1]).hexdigest() if images else None,
+                    "sample_count": len(ids), "feature_count": len(features.columns), "baseline_version": 1, "versions": versions}
         with self._lock:
             with TemporaryDirectory(dir=self.root) as temporary:
                 path = Path(temporary)
@@ -1006,7 +1144,8 @@ class ProjectStore:
             first_number = len(metadata["versions"]) + 1
             created = _now()
             versions = [
-                {"number": number, "filename": model[0], "created_at": created, "fingerprint": artifact_fingerprint(*model), "metrics": scored["metrics"], "class_metrics": scored["class_metrics"]}
+                {"number": number, "filename": model[0], "created_at": created, "fingerprint": artifact_fingerprint(*model), "metrics": scored["metrics"], "class_metrics": scored["class_metrics"],
+                 "prediction_sha256": _prediction_digest(scored["predictions"])}
                 for number, (model, scored) in enumerate(zip(models, scores), start=first_number)
             ]
             updated = {**metadata, "versions": [*metadata["versions"], *versions]}

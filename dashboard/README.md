@@ -42,6 +42,13 @@ by Git. Later, choose the same project and upload one or more new trusted
 saved CSV before appending the batch; if one fails, none of that batch is saved.
 The total request size is limited to 200 MB by the local server.
 Restarting the local server preserves the project history.
+Expand **Check saved project evidence** for an on-demand audit of saved
+dataset, manifest, optional image ZIP, model bytes, and prediction snapshots.
+New projects include creation-time SHA-256 digests for all of these; legacy
+projects without a digest show limited verification. The audit also checks
+sample alignment and recomputes the headline metric from the saved rows.
+It never loads model files or reruns predictions. Download the JSON audit to
+retain its detailed status. API: `GET /api/projects/{id}/audit`.
 In **Compare saved versions**, expand **Trace one sample through every version**
 and open a sample to save a review status and a short note. The statuses are
 Needs review, Investigating, Resolved, Accepted risk, and Unreviewed. The
