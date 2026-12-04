@@ -151,6 +151,68 @@ def _prediction_digest(rows: list[dict]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _explanation_digest(value: dict) -> str:
+    payload = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _validate_tabular_explanation(summary: object, method: str, feature_names: list[str],
+                                  recorded_digest: str | None) -> bool:
+    """Validate a saved ranking; return whether a creation-time digest exists."""
+    if not isinstance(summary, dict) or type(summary.get("available")) is not bool:
+        raise ValueError(f"{method} cache has no valid availability flag.")
+    if not isinstance(summary.get("note"), str) or not summary["note"]:
+        raise ValueError(f"{method} cache has no explanation note.")
+    rows = summary.get("features")
+    if not isinstance(rows, list):
+        raise ValueError(f"{method} cache has no feature ranking.")
+    if summary["available"]:
+        if summary.get("method") != method or len(rows) != len(feature_names):
+            raise ValueError(f"{method} cache has an unexpected method or feature count.")
+        names = []
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("feature"), str):
+                raise ValueError(f"{method} cache has an invalid feature row.")
+            value = row.get("importance")
+            if type(value) not in (int, float) or not np.isfinite(value) or (method != "permutation" and value < 0):
+                raise ValueError(f"{method} cache has an invalid importance value.")
+            names.append(row["feature"])
+        if len(set(names)) != len(names) or set(names) != set(feature_names):
+            raise ValueError(f"{method} cache does not match the saved dataset features.")
+    elif method == "permutation" or summary.get("method") != "unavailable" or rows:
+        raise ValueError(f"{method} cache has an invalid unavailable result.")
+    if recorded_digest is not None and (not isinstance(recorded_digest, str) or
+                                        _explanation_digest(summary) != recorded_digest):
+        raise ValueError(f"{method} cache differs from the recorded SHA-256.")
+    return recorded_digest is not None
+
+
+def _validate_image_explanation(summary: object, sample_ids: list[str], recorded_digest: str | None) -> bool:
+    if not isinstance(summary, dict) or summary.get("sample_ids") != sample_ids:
+        raise ValueError("Image explanation cache is not aligned with saved samples.")
+    if not all(isinstance(summary.get(key), str) and summary[key] for key in ("method", "label", "note")):
+        raise ValueError("Image explanation cache has invalid method details.")
+    maps = summary.get("maps")
+    if not isinstance(maps, list) or len(maps) != len(sample_ids):
+        raise ValueError("Image explanation cache has an invalid map count.")
+    for image_map in maps:
+        if image_map is None:
+            continue
+        if not isinstance(image_map, list) or not 1 <= len(image_map) <= 8:
+            raise ValueError("Image explanation cache has an invalid map shape.")
+        width = len(image_map[0]) if isinstance(image_map[0], list) else 0
+        if not 1 <= width <= 8 or any(
+            not isinstance(row, list) or len(row) != width or any(
+                type(value) not in (int, float) or not np.isfinite(value) for value in row
+            ) for row in image_map
+        ):
+            raise ValueError("Image explanation cache has invalid or non-finite map values.")
+    if recorded_digest is not None and (not isinstance(recorded_digest, str) or
+                                        _explanation_digest(summary) != recorded_digest):
+        raise ValueError("Image explanation cache differs from the recorded SHA-256.")
+    return recorded_digest is not None
+
+
 def _target_slice_groups(rows: list[dict]) -> list[dict]:
     """Stable target-value thirds; equal target values always stay together."""
     values = np.asarray([float(row["actual"]) for row in rows], dtype=float)
@@ -620,11 +682,11 @@ class ProjectStore:
                 else:
                     checks.append({"item": "Sample image archive structure", "status": "verified", "detail": "ZIP members passed CRC checks."})
 
-        ids = actual_labels = None
+        ids = actual_labels = features = contract = None
         profile = None
         if dataset is not None and manifest is not None:
             try:
-                _, features, labels, ids = _features_and_labels(
+                contract, features, labels, ids = _features_and_labels(
                     metadata["task"], (dataset_meta["filename"], dataset), manifest
                 )
                 actual_labels = [float(value) if metadata["task"] == "regression" else str(_json_value(value)) for value in labels]
@@ -690,6 +752,45 @@ class ProjectStore:
                                "detail": "Rows, labels and saved metrics match; " +
                                ("recorded prediction SHA-256 matches." if expected_digest else "no creation-time prediction SHA-256 was saved.")})
 
+        for version in metadata.get("versions", []):
+            number = version["number"]
+            rankings = version.get("explanations", {})
+            digests = version.get("explanation_sha256", {})
+            if rankings or digests:
+                try:
+                    if features is None or not isinstance(rankings, dict) or not isinstance(digests, dict):
+                        raise ValueError("Dataset or explanation cache cannot be validated.")
+                    methods = ("permutation",) if metadata["task"] == "regression" else ("tree_shap", "lime")
+                    if set(rankings) != set(methods) or set(digests) - set(methods):
+                        raise ValueError("Saved explanation methods are incomplete or unexpected.")
+                    digest_results = [_validate_tabular_explanation(
+                        rankings[method], method,
+                        [str(name) for name in features.columns[:50]] if method == "permutation" else
+                        [str(name) for name in features.columns], digests.get(method)
+                    ) for method in methods]
+                    complete = all(digest_results)
+                except (ValueError, TypeError) as error:
+                    checks.append({"item": f"V{number} tabular explanations", "status": "failed", "detail": str(error)})
+                else:
+                    checks.append({"item": f"V{number} tabular explanations", "status": "verified" if complete else "legacy",
+                                   "detail": "Feature rankings are aligned and finite; " +
+                                   ("recorded SHA-256 matches." if complete else "older cache has no creation-time SHA-256.")})
+            image_cache = version.get("image_explanations")
+            image_digest = version.get("image_explanation_sha256")
+            if image_cache is not None or image_digest is not None:
+                try:
+                    if ids is None or contract is None or not getattr(contract, "image_shape", None):
+                        raise ValueError("Image dataset or manifest cannot be validated.")
+                    count = min(len(ids), 8)
+                    expected_ids = [ids[index] for index in np.linspace(0, len(ids) - 1, count, dtype=int)]
+                    complete = _validate_image_explanation(image_cache, expected_ids, image_digest)
+                except (ValueError, TypeError, IndexError) as error:
+                    checks.append({"item": f"V{number} image explanations", "status": "failed", "detail": str(error)})
+                else:
+                    checks.append({"item": f"V{number} image explanations", "status": "verified" if complete else "legacy",
+                                   "detail": "Sample maps are aligned, bounded and finite; " +
+                                   ("recorded SHA-256 matches." if complete else "older cache has no creation-time SHA-256.")})
+
         if (directory / "review_notes.json").is_file():
             try:
                 if ids is None:
@@ -716,7 +817,7 @@ class ProjectStore:
                 "failed_count": failed, "legacy_count": legacy, "checks": checks, "dataset_profile": profile,
                 "note": "This checks saved bytes, alignment, metrics and mutable review record structure without executing models. It cannot prove authorship or artifact origin, or detect coordinated edits to both files and metadata."}
 
-    def explanation_timeline(self, project_id: str) -> dict:
+    def explanation_timeline(self, project_id: str, *, refresh: bool = False) -> dict:
         """Cache bounded tabular explanation rankings for saved versions on demand."""
         with self._lock:
             directory = self._directory(project_id)
@@ -727,14 +828,27 @@ class ProjectStore:
             )
             if getattr(contract, "image_column", None) or getattr(contract, "image_shape", None):
                 if metadata["task"] == "classification" and getattr(contract, "image_shape", None):
-                    return self._image_explanation_timeline(directory, metadata, contract, features, labels)
+                    return self._image_explanation_timeline(directory, metadata, contract, features, labels, refresh=refresh)
                 return {"project": metadata, "available": False,
                         "reason": "Image explanations require a classification manifest with image_shape."}
             changed = False
             regression = metadata["task"] == "regression"
             methods = ("permutation",) if regression else ("tree_shap", "lime")
             for version in metadata["versions"]:
-                if all(method in version.get("explanations", {}) for method in methods):
+                rankings = version.get("explanations", {})
+                digests = version.get("explanation_sha256", {})
+                if not refresh and (rankings or digests):
+                    if not isinstance(rankings, dict) or not isinstance(digests, dict) or set(rankings) != set(methods) or set(digests) - set(methods):
+                        raise ValueError(f"V{version['number']} explanation cache is incomplete. Recompute saved explanations to repair it.")
+                    try:
+                        for method in methods:
+                            _validate_tabular_explanation(
+                                rankings[method], method,
+                                [str(name) for name in features.columns[:50]] if method == "permutation" else
+                                [str(name) for name in features.columns], digests.get(method)
+                            )
+                    except (ValueError, TypeError) as error:
+                        raise ValueError(f"V{version['number']} {error} Recompute saved explanations to repair it.") from error
                     continue
                 number = version["number"]
                 filename = version["filename"]
@@ -747,7 +861,8 @@ class ProjectStore:
                         "tree_shap": _tabular_shap_summary(model, features.iloc[:50]),
                         "lime": _tabular_lime_summary(model, features, max_rows=8),
                     }
-                version.setdefault("explanations", {}).update(summaries)
+                version["explanations"] = summaries
+                version["explanation_sha256"] = {method: _explanation_digest(summary) for method, summary in summaries.items()}
                 changed = True
             if changed:
                 self._write(directory / "project.json", metadata)
@@ -770,7 +885,7 @@ class ProjectStore:
                              if regression else "Rankings use the same saved dataset and feature order. Tree SHAP uses up to 50 rows; LIME uses up to 8 rows with deterministic sampling. Compare rankings within one method, not raw values across methods.")}
 
     def _image_explanation_timeline(self, directory: Path, metadata: dict, contract,
-                                    features, labels) -> dict:
+                                    features, labels, *, refresh: bool = False) -> dict:
         """Cache a small, fixed image audit for each saved classification model."""
         count = min(len(features), 8)
         indices = np.linspace(0, len(features) - 1, count, dtype=int)
@@ -788,7 +903,11 @@ class ProjectStore:
         changed = False
         for version, rows in zip(metadata["versions"], saved_rows):
             cached = version.get("image_explanations")
-            if cached and cached.get("sample_ids") == sample_ids:
+            if cached is not None and not refresh:
+                try:
+                    _validate_image_explanation(cached, sample_ids, version.get("image_explanation_sha256"))
+                except (ValueError, TypeError) as error:
+                    raise ValueError(f"V{version['number']} {error} Recompute saved explanations to repair it.") from error
                 continue
             model = load_uploaded_model((directory / f"v{version['number']}.joblib").read_bytes(), version["filename"])
             validate_model_features(model, selected)
@@ -802,6 +921,7 @@ class ProjectStore:
                 "sample_ids": sample_ids, "method": info["method"], "label": info["label"],
                 "note": info["note"], "maps": compact,
             }
+            version["image_explanation_sha256"] = _explanation_digest(version["image_explanations"])
             changed = True
         if changed:
             self._write(directory / "project.json", metadata)
@@ -896,7 +1016,7 @@ class ProjectStore:
                 manifest = archive.read("manifest.json")
                 if metadata.get("manifest_sha256") and hashlib.sha256(manifest).hexdigest() != metadata["manifest_sha256"]:
                     raise ValueError("Project manifest SHA-256 does not match its metadata.")
-                _, _, labels, ids = _features_and_labels(metadata["task"], (metadata["dataset"]["filename"], dataset), manifest)
+                contract, features, labels, ids = _features_and_labels(metadata["task"], (metadata["dataset"]["filename"], dataset), manifest)
                 if len(ids) != metadata.get("sample_count"):
                     raise ValueError("Project sample count does not match its dataset.")
                 actual = [float(value) if metadata["task"] == "regression" else str(_json_value(value)) for value in labels]
@@ -922,6 +1042,25 @@ class ProjectStore:
                         raise ValueError(f"V{index} predictions are not aligned to the dataset.")
                     if version.get("prediction_sha256") and _prediction_digest(rows) != version["prediction_sha256"]:
                         raise ValueError(f"V{index} prediction SHA-256 does not match its metadata.")
+                    rankings = version.get("explanations", {})
+                    digests = version.get("explanation_sha256", {})
+                    if rankings or digests:
+                        methods = ("permutation",) if metadata["task"] == "regression" else ("tree_shap", "lime")
+                        if not isinstance(rankings, dict) or not isinstance(digests, dict) or set(rankings) != set(methods) or set(digests) - set(methods):
+                            raise ValueError(f"V{index} explanation cache is incomplete.")
+                        for method in methods:
+                            _validate_tabular_explanation(
+                                rankings[method], method,
+                                [str(name) for name in features.columns[:50]] if method == "permutation" else
+                                [str(name) for name in features.columns], digests.get(method)
+                            )
+                    if version.get("image_explanations") is not None or version.get("image_explanation_sha256") is not None:
+                        if not getattr(contract, "image_shape", None):
+                            raise ValueError(f"V{index} has image explanations without an image manifest.")
+                        count = min(len(ids), 8)
+                        expected_ids = [ids[position] for position in np.linspace(0, len(ids) - 1, count, dtype=int)]
+                        _validate_image_explanation(version.get("image_explanations"), expected_ids,
+                                                    version.get("image_explanation_sha256"))
                 if "images.zip" in names:
                     if metadata.get("images_sha256") and hashlib.sha256(archive.read("images.zip")).hexdigest() != metadata["images_sha256"]:
                         raise ValueError("Project image archive SHA-256 does not match its metadata.")

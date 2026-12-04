@@ -195,6 +195,9 @@ def _handler_class(
             elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "candidate-decisions":
                 project_id = segments[2]
                 project_operation = "candidate-decisions"
+            elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "explanations-refresh":
+                project_id = segments[2]
+                project_operation = "explanations-refresh"
             elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] in {"rename", "archive"}:
                 project_id = segments[2]
                 project_operation = segments[3]
@@ -219,6 +222,11 @@ def _handler_class(
                     self.headers.get("Content-Type", ""),
                     self.rfile.read(length),
                 )
+                if project_operation == "explanations-refresh":
+                    if fields.get("confirm", ("", b""))[1] != b"on":
+                        raise ValueError("Confirm that saved local model files are trusted before recomputing explanations.")
+                    self._send_json(200, project_store.explanation_timeline(project_id, refresh=True))
+                    return
                 if project_operation == "rename":
                     if "name" not in fields:
                         raise ValueError("Provide a project name.")

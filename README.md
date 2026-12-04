@@ -374,6 +374,15 @@ for the same predicted class and the same explanation method; incompatible
 methods or missing maps show an availability reason. This small audit is
 descriptive, not an automatic drift verdict. The fixed-sample audit can be
 downloaded as CSV for every saved version.
+Saved explanation rankings and image maps are checked for dataset alignment,
+finite values, bounded image shapes, and a SHA-256 digest when one was recorded.
+The project evidence audit performs these checks without loading model files.
+Older caches without a creation-time digest remain readable but are marked
+limited. If a cache is damaged, the explanation panel reports the affected
+version; use **Recompute saved explanations** to replace it from trusted local
+model files. Recomputing loads those models and may take time. The digest helps
+detect accidental changes, but project metadata and cache live in the same
+local file, so it does not prove origin or detect coordinated edits.
 The panel reports each version's accuracy change (classification) or MAE
 change (regression), Spearman feature-rank correlation, and top-five positive
 feature overlap against the saved baseline. For regression it also charts the
