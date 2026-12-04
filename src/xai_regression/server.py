@@ -416,6 +416,8 @@ def _handler_class(
                 try:
                     if len(segments) == 3:
                         result = project_store.get_project(segments[2])
+                    elif len(segments) == 4 and segments[3] == "audit":
+                        result = project_store.audit_project(segments[2])
                     elif len(segments) == 4 and segments[3] == "compare":
                         requested = parse_qs(parsed.query).get("version", [None])[0]
                         result = project_store.compare(segments[2], int(requested) if requested else None)

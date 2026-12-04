@@ -76,6 +76,64 @@ class ProjectStoreTests(unittest.TestCase):
         self.dataset = ("samples.csv", self.frame.to_csv(index=False).encode())
         self.manifest = json.dumps({"task": "classification", "label_column": "target", "id_column": "sample_id", "feature_columns": ["x"], "trusted_model_files": True}).encode()
 
+    def test_evidence_audit_detects_tampering_and_marks_legacy_projects(self):
+        model = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        project = self.store.create_project(name="Audit", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("baseline.joblib", model_bytes(model)))
+        project_id = project["id"]
+        directory = self.store._directory(project_id)
+        with patch("joblib.load", side_effect=AssertionError("Audit must not load models")):
+            report = self.store.audit_project(project_id)
+        self.assertEqual(report["status"], "verified")
+        self.assertEqual(report["dataset_profile"]["samples"], 8)
+        self.assertEqual(report["dataset_profile"]["classes"], [{"label": "0", "count": 4}, {"label": "1", "count": 4}])
+
+        snapshot = directory / "v1_predictions.json"
+        original = snapshot.read_bytes()
+        altered = json.loads(original)
+        altered["rows"][0]["prediction"] = "1"
+        altered["rows"][1]["prediction"] = "1"
+        snapshot.write_text(json.dumps(altered))
+        report = self.store.audit_project(project_id)
+        self.assertEqual(report["status"], "failed")
+        self.assertTrue(any("prediction" in check["item"] and check["status"] == "failed" for check in report["checks"]))
+        snapshot.write_bytes(original)
+
+        saved = json.loads((directory / "project.json").read_text())
+        saved.pop("manifest_sha256")
+        saved["versions"][0].pop("prediction_sha256")
+        (directory / "project.json").write_text(json.dumps(saved))
+        self.assertEqual(self.store.audit_project(project_id)["status"], "limited")
+
+    def test_evidence_audit_route_and_backup_integrity(self):
+        model = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        project = self.store.create_project(name="Audit", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("baseline.joblib", model_bytes(model)))
+        project_id = project["id"]
+        handler_type = _handler_class(self.root / "unused.json", [], None, None, self.store)
+        route = handler_type.__new__(handler_type)
+        route.path = f"/api/projects/{project_id}/audit"
+        route.wfile = BytesIO()
+        route.send_response = MagicMock()
+        route.send_header = MagicMock()
+        route.end_headers = MagicMock()
+        route.do_GET()
+        route.send_response.assert_called_once_with(200)
+        self.assertEqual(json.loads(route.wfile.getvalue())["status"], "verified")
+
+        backup = self.store.export_project(project_id)
+        with ZipFile(BytesIO(backup)) as source:
+            members = {name: source.read(name) for name in source.namelist()}
+        altered = json.loads(members["v1_predictions.json"])
+        altered["rows"][0]["prediction"] = "1"
+        members["v1_predictions.json"] = json.dumps(altered).encode()
+        output = BytesIO()
+        with ZipFile(output, "w") as archive:
+            for name, payload in members.items():
+                archive.writestr(name, payload)
+        with self.assertRaisesRegex(ValueError, "prediction SHA-256"):
+            self.store.import_project(output.getvalue())
+
     def test_review_board_summarizes_saved_candidates_without_loading_models(self):
         dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
         tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)

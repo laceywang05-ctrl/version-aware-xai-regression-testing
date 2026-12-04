@@ -298,6 +298,7 @@
             <p id="project-archived-note" class="project-archived-note" hidden>This project is archived. Its saved results remain available; restore it in Project overview to add a new version.</p>
             <button id="export-project-backup" type="button" class="secondary-action">Download complete project backup</button>
             <div id="project-timeline" class="project-timeline" aria-label="Saved model versions"></div>
+            <details id="project-audit-panel" class="project-audit-panel"><summary>Check saved project evidence</summary><div id="project-audit-content" aria-live="polite"></div></details>
             <form id="add-version-form" class="project-version-form"><label>Upload one or more new trusted models<input id="project-new-models" type="file" accept=".joblib" multiple required /><small>Check their version order below. The last becomes the newest version.</small></label><div id="project-new-model-order" class="project-history-order" aria-live="polite"></div><label class="project-trust"><input id="version-trust" name="trusted" type="checkbox" required /> I trust these local model files.</label><button type="submit" class="primary-action">Evaluate and save new versions</button></form>
             <button id="compare-project-versions" type="button" class="secondary-action">Compare saved versions</button>
             <div id="project-comparison" class="project-comparison" hidden></div>

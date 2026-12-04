@@ -74,6 +74,16 @@
 .project-history-row span { flex:1; overflow-wrap:anywhere; }
 .project-history-row button { padding:.25rem .55rem; }
 .project-timeline { display:flex; gap:1rem; overflow:auto; padding:1rem 0; }
+.project-audit-panel { margin:1rem 0; padding:.8rem 1rem; border:1px solid #d5e3e8; border-radius:.8rem; background:#f8fbfc; }
+.project-audit-panel summary { cursor:pointer; font-weight:750; color:#176b53; }
+.project-audit-state { padding:.6rem .8rem; border-radius:.5rem; font-weight:750; }
+.project-audit-verified { background:#e0f1ea; color:#176b53; }
+.project-audit-limited { background:#fff3df; color:#895a12; }
+.project-audit-failed { background:#fff0e7; color:#a34b20; }
+.project-audit-checks { display:grid; gap:.45rem; padding:0; list-style:none; max-height:24rem; overflow:auto; }
+.project-audit-checks li { display:grid; gap:.2rem; padding:.55rem .7rem; background:white; border:1px solid #d5e3e8; border-radius:.5rem; overflow-wrap:anywhere; }
+.project-audit-checks li strong { font-size:.85rem; }
+.project-audit-checks li.project-audit-failed { border-color:#dd9b78; }
 .project-version { flex:0 0 13rem; display:flex; flex-direction:column; gap:.5rem; padding:1rem; border:1px solid #d5e3e8; border-top:4px solid #228168; border-radius:.9rem; background:#f8fbfc; }
 .project-version strong { overflow-wrap:anywhere; }
 .project-version span { color:var(--muted); font-size:.86rem; }

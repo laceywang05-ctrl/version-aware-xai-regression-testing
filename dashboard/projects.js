@@ -33,6 +33,8 @@
   const boardRefresh = document.querySelector("#project-board-refresh");
   const boardExport = document.querySelector("#project-board-export");
   const archivedNote = document.querySelector("#project-archived-note");
+  const auditPanel = document.querySelector("#project-audit-panel");
+  const auditContent = document.querySelector("#project-audit-content");
   let selected = null;
   let portfolioProjects = [];
   let portfolioRequest = 0;
@@ -41,6 +43,51 @@
   let historicalFiles = [];
   let newModelFiles = [];
   let decisionEvents = new AbortController();
+
+  function renderAudit(report) {
+    auditContent.replaceChildren();
+    const state = node("p", `project-audit-state project-audit-${report.status}`,
+      report.status === "verified" ? "Verified: saved evidence passed every check." :
+      report.status === "limited" ? `Limited verification: ${report.legacy_count} older item(s) have no creation-time digest.` :
+      `Evidence check failed: ${report.failed_count} item(s) need attention.`);
+    auditContent.append(state);
+    if (report.dataset_profile) {
+      const profile = report.dataset_profile;
+      const facts = node("p", "table-note", `${profile.samples} labelled samples · ${profile.features} features · ${profile.task}`);
+      auditContent.append(facts);
+      if (profile.classes) auditContent.append(node("p", "table-note", `Class counts: ${profile.classes.map((item) => `${item.label}: ${item.count}`).join(" · ")}`));
+      if (profile.targets) auditContent.append(node("p", "table-note", `Target range: ${profile.targets.minimum} to ${profile.targets.maximum}; median ${profile.targets.median}.`));
+    }
+    const list = node("ul", "project-audit-checks");
+    report.checks.forEach((check) => {
+      const item = node("li", `project-audit-${check.status}`);
+      item.append(node("strong", "", `${check.status.toUpperCase()} · ${check.item}`), node("span", "", check.detail));
+      list.append(item);
+    });
+    auditContent.append(list, node("p", "table-note", report.note));
+    const download = node("button", "secondary-action", "Download audit JSON");
+    download.type = "button";
+    download.addEventListener("click", () => {
+      const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
+      const link = node("a"); link.href = url; link.download = `project-${report.project_id.slice(0, 8)}-audit.json`;
+      document.body.append(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    auditContent.append(download);
+  }
+
+  async function loadAudit() {
+    if (!selected) return;
+    const projectId = selected.id;
+    auditContent.replaceChildren(node("p", "table-note", "Checking saved files, predictions and dataset alignment…"));
+    try {
+      const report = await request(`/api/projects/${encodeURIComponent(projectId)}/audit`);
+      if (selected?.id !== projectId || !auditPanel.open) return;
+      renderAudit(report);
+    } catch (error) {
+      if (selected?.id === projectId) auditContent.replaceChildren(node("p", "project-loss", error.message));
+    }
+  }
 
   async function request(url, options) {
     const response = await fetch(url, options);
@@ -751,6 +798,8 @@
       newModelFiles = [];
     }
     selected = project;
+    auditPanel.open = false;
+    auditContent.replaceChildren();
     archivedNote.hidden = !project.archived;
     versionForm.hidden = !!project.archived;
     renderFileOrder(newModelFiles, newModelOrder, project.versions.length + 1);
@@ -2727,6 +2776,7 @@
     link.click();
     link.remove();
   });
+  auditPanel.addEventListener("toggle", () => { if (auditPanel.open) loadAudit(); });
   importForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const button = importForm.querySelector('button[type="submit"]');
