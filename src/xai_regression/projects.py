@@ -32,6 +32,8 @@ from xai_regression.upload_comparison import (
     validate_model_features,
     _tabular_shap_summary,
     _tabular_lime_summary,
+    _model_explanations,
+    _explanation_similarity,
 )
 
 MAX_PROJECT_ARCHIVE_BYTES = 200 * 1024 * 1024
@@ -232,6 +234,21 @@ def _regression_permutation_summary(model, features, labels, *, row_limit: int =
             "note": "Importance is the change in MAE after shuffling one feature; negative values can occur with sampling noise."}
 
 
+def _small_image_map(value: object) -> list[list[float]] | None:
+    """Bound saved image maps to at most 8 by 8 cells per sample."""
+    if value is None:
+        return None
+    try:
+        array = np.asarray(value, dtype=float)
+    except (TypeError, ValueError):
+        return None
+    if array.ndim != 2 or not array.size or not np.isfinite(array).all():
+        return None
+    rows = np.array_split(array, min(array.shape[0], 8), axis=0)
+    compact = [[round(float(np.mean(cell)), 4) for cell in np.array_split(row, min(array.shape[1], 8), axis=1)] for row in rows]
+    return compact
+
+
 class ProjectStore:
     """Store trusted local model files and evaluation snapshots outside the web root."""
 
@@ -419,8 +436,10 @@ class ProjectStore:
                 metadata["task"], dataset, (directory / "manifest.json").read_bytes()
             )
             if getattr(contract, "image_column", None) or getattr(contract, "image_shape", None):
+                if metadata["task"] == "classification" and getattr(contract, "image_shape", None):
+                    return self._image_explanation_timeline(directory, metadata, contract, features, labels)
                 return {"project": metadata, "available": False,
-                        "reason": "Image explanations are available in the upload comparison, not this tabular timeline."}
+                        "reason": "Image explanations require a classification manifest with image_shape."}
             changed = False
             regression = metadata["task"] == "regression"
             methods = ("permutation",) if regression else ("tree_shap", "lime")
@@ -459,6 +478,71 @@ class ProjectStore:
                     "baseline_version": baseline["number"], "comparisons": comparisons,
                     "note": ("Permutation importance uses up to 64 fixed rows, the first 50 features, and 3 deterministic shuffles per feature for every version. Values are MAE increases after shuffling; compare rankings and inspect the MAE change against the saved baseline."
                              if regression else "Rankings use the same saved dataset and feature order. Tree SHAP uses up to 50 rows; LIME uses up to 8 rows with deterministic sampling. Compare rankings within one method, not raw values across methods.")}
+
+    def _image_explanation_timeline(self, directory: Path, metadata: dict, contract,
+                                    features, labels) -> dict:
+        """Cache a small, fixed image audit for each saved classification model."""
+        count = min(len(features), 8)
+        indices = np.linspace(0, len(features) - 1, count, dtype=int)
+        selected = features.iloc[indices]
+        saved_rows = []
+        for version in metadata["versions"]:
+            rows = json.loads((directory / f"v{version['number']}_predictions.json").read_text(encoding="utf-8"))["rows"]
+            if len(rows) != len(features) or any(str(row["actual"]) != str(_json_value(label)) for row, label in zip(rows, labels)):
+                raise ValueError("Saved image predictions are not aligned to the project dataset.")
+            saved_rows.append([rows[index] for index in indices])
+        sample_ids = [row["sample_id"] for row in saved_rows[0]]
+        if any([row["sample_id"] for row in rows] != sample_ids for rows in saved_rows):
+            raise ValueError("Saved image predictions are not aligned across versions.")
+
+        changed = False
+        for version, rows in zip(metadata["versions"], saved_rows):
+            cached = version.get("image_explanations")
+            if cached and cached.get("sample_ids") == sample_ids:
+                continue
+            model = load_uploaded_model((directory / f"v{version['number']}.joblib").read_bytes(), version["filename"])
+            validate_model_features(model, selected)
+            predictions = np.asarray(model.predict(selected))
+            if predictions.shape != (count,) or any(str(_json_value(value)) != str(row["prediction"]) for value, row in zip(predictions, rows)):
+                raise ValueError("Saved image predictions do not match the stored model.")
+            maps, info = _model_explanations(model, selected, predictions, contract.image_shape, contract.explanation_method)
+            compact = [_small_image_map(value) for value in maps[:count]]
+            compact.extend([None] * (count - len(compact)))
+            version["image_explanations"] = {
+                "sample_ids": sample_ids, "method": info["method"], "label": info["label"],
+                "note": info["note"], "maps": compact,
+            }
+            changed = True
+        if changed:
+            self._write(directory / "project.json", metadata)
+
+        baseline_number = int(metadata.get("baseline_version", 1))
+        baseline = metadata["versions"][baseline_number - 1]
+        baseline_rows = saved_rows[baseline_number - 1]
+        comparisons = []
+        for version, rows in zip(metadata["versions"], saved_rows):
+            first = baseline["image_explanations"]
+            second = version["image_explanations"]
+            compatible = first["method"] == second["method"] and first["method"] != "unavailable"
+            similarities = [
+                _explanation_similarity(first["maps"][index], second["maps"][index])
+                if compatible and str(old["prediction"]) == str(new["prediction"]) else None
+                for index, (old, new) in enumerate(zip(baseline_rows, rows))
+            ]
+            valid = [value for value in similarities if value is not None]
+            comparisons.append({"version": version["number"], "method": second["method"],
+                                "same_prediction": sum(str(old["prediction"]) == str(new["prediction"]) for old, new in zip(baseline_rows, rows)),
+                                "comparable": len(valid), "mean_similarity": float(np.mean(valid)) if valid else None,
+                                "similarities": similarities,
+                                "reason": None if compatible else "Explanation methods differ or are unavailable; map similarity is not comparable."})
+        return {"project": metadata, "kind": "image", "available": True,
+                "baseline_version": baseline_number, "sample_ids": sample_ids,
+                "samples": [{"sample_id": sample_id, "actual": str(saved_rows[0][index]["actual"]),
+                             "predictions": [str(rows[index]["prediction"]) for rows in saved_rows]}
+                            for index, sample_id in enumerate(sample_ids)],
+                "comparisons": comparisons,
+                "has_images": (directory / "images.zip").is_file() and bool(getattr(contract, "image_column", None)),
+                "note": "Eight fixed, evenly spaced samples are audited across every saved version. Maps are reduced to at most 8×8 cells for the timeline. Similarity uses maps for the same predicted class and the same explanation method only; it is descriptive and has no automatic drift threshold."}
 
     def export_project(self, project_id: str) -> bytes:
         """Pack one complete project for transfer to another local installation."""
