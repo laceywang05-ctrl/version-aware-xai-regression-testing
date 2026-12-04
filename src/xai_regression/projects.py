@@ -145,6 +145,65 @@ def _holm_p_values(values: list[float]) -> list[float]:
     return adjusted
 
 
+def _target_slice_groups(rows: list[dict]) -> list[dict]:
+    """Stable target-value thirds; equal target values always stay together."""
+    values = np.asarray([float(row["actual"]) for row in rows], dtype=float)
+    if not len(values) or not np.isfinite(values).all():
+        raise ValueError("Saved regression targets must be finite and nonempty.")
+    lower, upper = np.quantile(values, [1 / 3, 2 / 3])
+    groups = []
+    constant_target = bool(np.all(values == values[0]))
+    for slice_id, title, indices in (
+        ("low", "Lower targets", np.flatnonzero(values <= lower)),
+        ("middle", "Middle targets", np.flatnonzero((values > lower) & (values <= upper))),
+        ("high", "Higher targets", np.flatnonzero(values > upper)),
+    ):
+        if indices.size:
+            members = values[indices]
+            groups.append({"id": slice_id, "label": "All targets" if constant_target else title,
+                           "indices": indices.tolist(), "actual_min": float(members.min()),
+                           "actual_max": float(members.max())})
+    return groups
+
+
+def _slice_diagnostics(task: str, old_rows: list[dict], new_rows: list[dict]) -> list[dict]:
+    """Compare the same rows within actual classes or target-value thirds."""
+    if task == "classification":
+        grouped = {}
+        for index, row in enumerate(old_rows):
+            grouped.setdefault(str(row["actual"]), []).append(index)
+        groups = [{"id": label, "label": label, "indices": indices}
+                  for label, indices in sorted(grouped.items())]
+    elif task == "regression":
+        groups = _target_slice_groups(old_rows)
+    else:
+        raise ValueError("Unknown project task.")
+    result = []
+    for group in groups:
+        indices = group["indices"]
+        if task == "classification":
+            old_values = np.asarray([old_rows[i]["prediction"] == old_rows[i]["actual"] for i in indices], dtype=int)
+            new_values = np.asarray([new_rows[i]["prediction"] == new_rows[i]["actual"] for i in indices], dtype=int)
+            improved = int(np.count_nonzero((old_values == 0) & (new_values == 1)))
+            regressed = int(np.count_nonzero((old_values == 1) & (new_values == 0)))
+            before, after = float(old_values.mean()), float(new_values.mean())
+        else:
+            old_values = np.asarray([abs(old_rows[i]["prediction"] - old_rows[i]["actual"]) for i in indices], dtype=float)
+            new_values = np.asarray([abs(new_rows[i]["prediction"] - new_rows[i]["actual"]) for i in indices], dtype=float)
+            improved = int(np.count_nonzero(new_values < old_values - 1e-12))
+            regressed = int(np.count_nonzero(new_values > old_values + 1e-12))
+            before, after = float(old_values.mean()), float(new_values.mean())
+        result.append({"id": group["id"], "label": group["label"], "count": len(indices),
+                       "baseline": before, "candidate": after, "change": after - before,
+                       "improved": improved, "regressed": regressed,
+                       "p_value": _exact_mcnemar_p(improved, regressed),
+                       **({"actual_min": group["actual_min"], "actual_max": group["actual_max"]}
+                          if task == "regression" else {})})
+    for item, adjusted in zip(result, _holm_p_values([item["p_value"] for item in result])):
+        item["holm_p"] = adjusted
+    return result
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -1025,6 +1084,16 @@ class ProjectStore:
             comparisons = [{"against_version": version["number"], "mae_change": versions[target - 1]["metrics"]["mae"] - version["metrics"]["mae"]} for version in versions if version["number"] != target]
             persistent_weak_classes = []
             review_queue = None
+        target_trends = []
+        if metadata["task"] == "regression":
+            for group in _target_slice_groups(records[0]):
+                target_trends.append({"id": group["id"], "label": group["label"],
+                                      "count": len(group["indices"]), "actual_min": group["actual_min"],
+                                      "actual_max": group["actual_max"],
+                                      "points": [{"version": version["number"],
+                                                  "mae": float(np.mean([abs(record[i]["prediction"] - record[i]["actual"])
+                                                                         for i in group["indices"]]))}
+                                                 for version, record in zip(versions, records)]})
         adjacent_changes = []
         for index in range(1, len(versions)):
             old_rows, new_rows = records[index - 1], records[index]
@@ -1043,7 +1112,7 @@ class ProjectStore:
                     "regressed": sum(delta > 0 for delta in error_changes),
                 })
             adjacent_changes.append(change)
-        return {"project": metadata, "target_version": target, "comparisons": comparisons, "adjacent_changes": adjacent_changes, "class_trends": class_trends, "persistent_weak_classes": persistent_weak_classes, "persistent_failure_total": persistent_failure_total, "persistent_failures": persistent_failures, "review_queue": review_queue, "sample_change_total": len(sample_changes), "sample_changes": sample_changes[:100]}
+        return {"project": metadata, "target_version": target, "comparisons": comparisons, "adjacent_changes": adjacent_changes, "class_trends": class_trends, "target_trends": target_trends, "persistent_weak_classes": persistent_weak_classes, "persistent_failure_total": persistent_failure_total, "persistent_failures": persistent_failures, "review_queue": review_queue, "sample_change_total": len(sample_changes), "sample_changes": sample_changes[:100]}
 
     def candidate_check(self, project_id: str) -> dict:
         """Summarize the latest version against the saved baseline and human reviews."""
@@ -1124,6 +1193,7 @@ class ProjectStore:
         unresolved = [item for item in review_data["reviews"] if item["status"] in {"needs_review", "investigating"}]
         changed = [item for item in review_data["reviews"] if item["changed_since_review"]]
         paired_evidence = _paired_evidence(metadata["task"], old_rows, new_rows)
+        slices = _slice_diagnostics(metadata["task"], old_rows, new_rows)
         return {"project_id": project_id, "project_name": metadata["name"], "task": metadata["task"],
                 "dataset": metadata["dataset"]["filename"], "sample_count": metadata["sample_count"],
                 "baseline": {"number": baseline_number, "filename": baseline["filename"]},
@@ -1131,6 +1201,7 @@ class ProjectStore:
                 "metric": {"name": metric_name, "baseline": before, "candidate": after, "change": metric_change,
                            "favors_candidate": metric_change > 0 if classification else metric_change < 0},
                 "paired_evidence": paired_evidence,
+                "slices": slices,
                 "samples": {"improved": improved, "regressed": regressed, "unchanged": unchanged,
                             "regression_examples": regression_samples[:20]},
                 "classes": class_changes,
@@ -1861,6 +1932,7 @@ class ProjectStore:
     def compare_pair(
         self, project_id: str, against: int, target: int | None = None,
         *, status: str | None = None, class_label: str | None = None,
+        target_slice: str | None = None,
         offset: int = 0, limit: int = 100,
     ) -> dict:
         """Inspect one earlier version against the selected later version."""
@@ -1880,6 +1952,12 @@ class ProjectStore:
             for old, new in zip(old_rows, new_rows)
         ):
             raise ValueError("Saved version predictions are not aligned to the project dataset.")
+        if target_slice is not None and metadata["task"] != "regression":
+            raise ValueError("Target-range filters are only available for regression projects.")
+        slices = _slice_diagnostics(metadata["task"], old_rows, new_rows)
+        target_groups = _target_slice_groups(old_rows) if metadata["task"] == "regression" else []
+        if target_slice is not None and target_slice not in {group["id"] for group in target_groups}:
+            raise ValueError("Unknown target range filter.")
 
         samples = []
         if metadata["task"] == "classification":
@@ -1939,6 +2017,10 @@ class ProjectStore:
         unfiltered_total = len(samples)
         if class_label is not None:
             samples = [sample for sample in samples if sample["actual"] == class_label]
+        if target_slice is not None:
+            allowed = {old_rows[index]["sample_id"] for group in target_groups if group["id"] == target_slice
+                       for index in group["indices"]}
+            samples = [sample for sample in samples if sample["sample_id"] in allowed]
         if status is not None:
             if metadata["task"] == "classification":
                 samples = [sample for sample in samples if sample["transition"] == status]
@@ -1956,6 +2038,8 @@ class ProjectStore:
             "task": metadata["task"], "against_version": versions[against - 1],
             "target_version": versions[target - 1], "summary": summary,
             "paired_evidence": paired_evidence,
+            "slices": slices,
+            "target_slices": [{key: value for key, value in group.items() if key != "indices"} for group in target_groups],
             "has_images": has_images,
             "class_changes": class_changes, "available_classes": available_classes,
             "sample_change_total": filtered_total,

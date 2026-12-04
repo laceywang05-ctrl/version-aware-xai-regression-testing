@@ -1857,6 +1857,46 @@
     return section;
   }
 
+  function renderSliceDiagnostics(slices, classification, onSelect, selectedId) {
+    const panel = node("details", "project-slice-panel");
+    panel.append(node("summary", "", classification ? `Performance by actual class (${slices.length})` : `MAE by target range (${slices.length})`));
+    if (selectedId) panel.open = true;
+    panel.append(node("p", "table-note", `Each row uses the same labelled samples for both versions. The p-value is adjusted across the ${slices.length} ${classification ? "classes" : "target ranges"}; small groups need cautious interpretation.`));
+    const scale = classification ? 1 : Math.max(1e-12, ...slices.flatMap((item) => [item.baseline, item.candidate]));
+    const list = node("div", "project-slice-list");
+    const format = (value) => classification ? `${(value * 100).toFixed(1)}%` : value.toFixed(3);
+    slices.slice().sort((left, right) => classification ? left.change - right.change : right.change - left.change).forEach((item) => {
+      const card = node(onSelect ? "button" : "div", "project-slice-card");
+      if (onSelect) {
+        card.type = "button";
+        card.setAttribute("aria-label", `Show changed samples in ${item.label}`);
+        card.setAttribute("aria-pressed", selectedId === item.id ? "true" : "false");
+        card.addEventListener("click", () => onSelect(item.id));
+      }
+      if (selectedId === item.id) card.classList.add("project-slice-selected");
+      const title = node("strong", "", item.label);
+      const range = classification ? `${item.count} samples` : `${item.count} samples · actual ${item.actual_min.toFixed(2)}–${item.actual_max.toFixed(2)}`;
+      card.append(title, node("small", "", range));
+      [["Earlier", item.baseline, "project-slice-earlier"], ["Later", item.candidate, "project-slice-later"]].forEach(([label, value, tone]) => {
+        const row = node("div", "project-slice-bar-row");
+        const track = node("span", "project-slice-track");
+        const fill = node("span", `project-slice-fill ${tone}`);
+        fill.style.width = `${Math.max(0, Math.min(100, value / scale * 100))}%`;
+        track.append(fill);
+        row.append(node("span", "", label), track, node("b", "", format(value)));
+        card.append(row);
+      });
+      const change = classification ? `${item.change >= 0 ? "+" : ""}${(item.change * 100).toFixed(1)} pp` : `${item.change >= 0 ? "+" : ""}${item.change.toFixed(3)} MAE`;
+      const better = classification ? item.change > 0 : item.change < 0;
+      card.append(node("span", better ? "project-gain" : item.change ? "project-loss" : "table-note", `${change} · ${item.improved} better / ${item.regressed} worse`));
+      card.append(node("small", "", `Holm-adjusted p ${item.holm_p < 0.001 ? "<0.001" : item.holm_p.toFixed(3)}`));
+      if (onSelect) card.append(node("small", "", "Show matching changed samples →"));
+      list.append(card);
+    });
+    panel.append(list);
+    return panel;
+  }
+
   function renderCandidateCheck(container, project, inspectSample) {
     container.replaceChildren(node("p", "table-note", "Loading the latest saved comparison…"));
     request(`/api/projects/${project.id}/candidate-check`).then((result) => {
@@ -1883,6 +1923,7 @@
       tile("Reviews to recheck", String(result.reviews.changed_count), "Prediction changed after a saved review", result.reviews.changed_count ? "project-candidate-alert" : "");
       container.append(tiles);
       if (result.paired_evidence) container.append(renderPairedEvidence(result.paired_evidence, classification));
+      if (result.slices?.length) container.append(renderSliceDiagnostics(result.slices, classification));
 
       if (classification) {
         const losses = result.classes.filter((item) => item.change < -1e-12);
@@ -2416,6 +2457,45 @@
         failures.append(failureScroll);
       }
       comparison.append(failures);
+    } else if (report.target_trends?.length) {
+      const rangeBox = node("div", "project-class-results");
+      rangeBox.append(node("h4", "", "MAE by target range over time"));
+      rangeBox.append(node("p", "table-note", "Ranges are fixed from the saved dataset's true target values. Equal target values stay in the same range; all versions use the same rows."));
+      const rangePicker = node("label", "project-class-picker", "Show target range");
+      const rangeSelect = node("select", "");
+      report.target_trends.forEach((item) => {
+        const option = node("option", "", `${item.label} (${item.count} samples; ${item.actual_min.toFixed(2)}–${item.actual_max.toFixed(2)})`);
+        option.value = item.id;
+        rangeSelect.append(option);
+      });
+      rangePicker.append(rangeSelect);
+      rangeBox.append(rangePicker);
+      const trend = node("div", "");
+      const drawRange = () => {
+        const item = report.target_trends.find((entry) => entry.id === rangeSelect.value);
+        if (item) trend.replaceChildren(renderTrendLine(versions, item.points.map((point) => point.mae), {
+          label: `${item.label} MAE (${item.count} samples)`, unit: "", higherIsBetter: false,
+        }));
+      };
+      rangeSelect.addEventListener("change", drawRange);
+      drawRange();
+      rangeBox.append(trend);
+      const table = node("table", "comparison-table");
+      const header = node("tr");
+      ["Target range", "Samples", ...versions.map((version) => `V${version.number} MAE`), "V1 → latest"].forEach((label) => header.append(node("th", "", label)));
+      table.append(header);
+      report.target_trends.forEach((item) => {
+        const row = node("tr");
+        row.append(node("td", "", `${item.label} (${item.actual_min.toFixed(2)}–${item.actual_max.toFixed(2)})`), node("td", "", String(item.count)));
+        item.points.forEach((point) => row.append(node("td", "", point.mae.toFixed(3))));
+        const delta = item.points.at(-1).mae - item.points[0].mae;
+        row.append(node("td", delta < 0 ? "project-gain" : delta > 0 ? "project-loss" : "", `${delta >= 0 ? "+" : ""}${delta.toFixed(3)}`));
+        table.append(row);
+      });
+      const scroll = node("div", "table-scroll");
+      scroll.append(table);
+      rangeBox.append(scroll);
+      comparison.append(rangeBox);
     }
     const sampleBox = node("div", "project-samples");
     sampleBox.append(node("h4", "", project.task === "classification" ? "Samples with changed predictions" : "Largest sample error changes"));
@@ -2451,6 +2531,7 @@
     const parameters = new URLSearchParams({ against: String(against), version: String(target), offset: String(filters.offset || 0) });
     if (filters.status) parameters.set("status", filters.status);
     if (filters.classLabel) parameters.set("class", filters.classLabel);
+    if (filters.targetSlice) parameters.set("target_slice", filters.targetSlice);
     try {
       const report = await request(`/api/projects/${projectId}/pair?${parameters}`);
       if (selected?.id === projectId && container.dataset.requestId === requestId) renderPairDetail(container, report, projectId, against, target, filters);
@@ -2468,6 +2549,10 @@
       ? `${summary.improved} wrong → correct · ${summary.regressed} correct → wrong · ${(summary.prediction_agreement * 100).toFixed(1)}% prediction agreement`
       : `${summary.improved} samples improved · ${summary.regressed} samples worsened`));
     if (report.paired_evidence) container.append(renderPairedEvidence(report.paired_evidence, report.task === "classification"));
+    if (report.slices?.length) container.append(renderSliceDiagnostics(report.slices, report.task === "classification",
+      (id) => loadPairDetail(container, projectId, against, target, {
+        ...filters, ...(report.task === "classification" ? { classLabel: id } : { targetSlice: id }), offset: 0,
+      }), report.task === "classification" ? filters.classLabel : filters.targetSlice));
     if (report.class_changes.length) {
       const classTable = node("table", "comparison-table");
       const header = node("tr");
@@ -2509,6 +2594,21 @@
       classSelect.addEventListener("change", () => loadPairDetail(container, projectId, against, target, { ...filters, classLabel: classSelect.value, offset: 0 }));
       classLabel.append(classSelect);
       controls.append(classLabel);
+    } else if (report.target_slices?.length) {
+      const rangeLabel = node("label", "", "Actual target range");
+      const rangeSelect = node("select", "");
+      const all = node("option", "", "All target ranges");
+      all.value = "";
+      rangeSelect.append(all);
+      report.target_slices.forEach((item) => {
+        const option = node("option", "", `${item.label} (${item.actual_min.toFixed(2)}–${item.actual_max.toFixed(2)})`);
+        option.value = item.id;
+        rangeSelect.append(option);
+      });
+      rangeSelect.value = filters.targetSlice || "";
+      rangeSelect.addEventListener("change", () => loadPairDetail(container, projectId, against, target, { ...filters, targetSlice: rangeSelect.value, offset: 0 }));
+      rangeLabel.append(rangeSelect);
+      controls.append(rangeLabel);
     }
     container.append(controls);
     const first = report.sample_change_total ? report.sample_offset + 1 : 0;
