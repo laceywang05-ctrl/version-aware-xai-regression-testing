@@ -318,6 +318,18 @@ def _features_and_labels(task: str, dataset: tuple[str, bytes], manifest_bytes: 
     return contract, frame.loc[:, names], frame[contract.label_column].to_numpy(), [str(_json_value(value)) for value in ids]
 
 
+def _saved_actual_matches(saved: object, expected: object, task: str) -> bool:
+    """Allow CSV float parsing to differ by a few ulps across platforms."""
+    if task != "regression":
+        return saved == expected
+    if isinstance(saved, bool) or not isinstance(saved, (int, float)):
+        return False
+    try:
+        return bool(np.isfinite(saved) and np.isclose(saved, expected, rtol=1e-12, atol=1e-12))
+    except (TypeError, ValueError):
+        return False
+
+
 def _score(task: str, model_file: tuple[str, bytes], features, labels, ids) -> dict:
     model = load_uploaded_model(model_file[1], model_file[0])
     validate_model_features(model, features)
@@ -797,7 +809,7 @@ class ProjectStore:
                 if ids is None or actual_labels is None:
                     raise ValueError("Dataset could not be validated, so prediction alignment cannot be checked.")
                 if len(rows) != len(ids) or any(
-                    not isinstance(row, dict) or row.get("sample_id") != sample_id or row.get("actual") != actual or "prediction" not in row
+                    not isinstance(row, dict) or row.get("sample_id") != sample_id or not _saved_actual_matches(row.get("actual"), actual, metadata["task"]) or "prediction" not in row
                     for row, sample_id, actual in zip(rows, ids, actual_labels)
                 ):
                     raise ValueError("Prediction rows are not aligned with the saved dataset.")
@@ -1180,7 +1192,7 @@ class ProjectStore:
                         raise ValueError(f"V{index} model fingerprint does not match its metadata.")
                     rows = json.loads(archive.read(f"v{index}_predictions.json"))["rows"]
                     if not isinstance(rows, list) or len(rows) != len(ids) or any(
-                        not isinstance(row, dict) or row.get("sample_id") != sample_id or row.get("actual") != label or "prediction" not in row
+                        not isinstance(row, dict) or row.get("sample_id") != sample_id or not _saved_actual_matches(row.get("actual"), label, metadata["task"]) or "prediction" not in row
                         for row, sample_id, label in zip(rows, ids, actual)
                     ):
                         raise ValueError(f"V{index} predictions are not aligned to the dataset.")

@@ -12,7 +12,7 @@ import pandas as pd
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
-from xai_regression.projects import ProjectStore, _compare_explanation_rankings, _display_image_map, _holm_p_values, _paired_evidence, _regression_permutation_summary, _review_rows, _slice_diagnostics, _small_image_map, _target_slice_groups
+from xai_regression.projects import ProjectStore, _compare_explanation_rankings, _display_image_map, _holm_p_values, _paired_evidence, _regression_permutation_summary, _review_rows, _saved_actual_matches, _slice_diagnostics, _small_image_map, _target_slice_groups
 from xai_regression.server import _handler_class
 
 
@@ -23,6 +23,13 @@ def model_bytes(model):
 
 
 class ProjectStoreTests(unittest.TestCase):
+    def test_saved_regression_labels_allow_only_float_rounding_differences(self):
+        self.assertTrue(_saved_actual_matches(1.23456789012345, 1.23456789012346, "regression"))
+        self.assertFalse(_saved_actual_matches(1.2345, 1.2355, "regression"))
+        self.assertFalse(_saved_actual_matches("1.0", 1.0, "regression"))
+        self.assertFalse(_saved_actual_matches(float("nan"), 1.0, "regression"))
+        self.assertFalse(_saved_actual_matches("1", "1.0", "classification"))
+
     def test_paired_evidence_uses_aligned_saved_rows(self):
         old = [{"sample_id": str(i), "actual": i % 2, "prediction": 0} for i in range(8)]
         new = [{**row, "prediction": row["actual"]} for row in old]

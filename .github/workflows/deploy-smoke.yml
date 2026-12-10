@@ -28,15 +28,35 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Build and start the dashboard
-        run: docker compose up --build -d
+      - name: Build the dashboard image
+        run: docker compose build
+      - name: Restore bundled projects in the persistent volume
+        run: docker compose run --rm dashboard python scripts/load_saved_projects.py
+      - name: Verify saved model files load in the container
+        run: |
+          docker compose run --rm -T dashboard python - <<'PY'
+          from xai_regression.projects import ProjectStore
+          from xai_regression.upload_comparison import load_uploaded_model
+          store = ProjectStore('/app/artifacts/projects')
+          projects = store.list_projects()
+          assert len(projects) == 8, len(projects)
+          for project in projects:
+              directory = store._directory(project['id'])
+              for version in project['versions']:
+                  number = version['number']
+                  model = load_uploaded_model((directory / f'v{number}.joblib').read_bytes(), version['filename'])
+                  assert callable(getattr(model, 'predict', None))
+          print('Loaded all 61 saved model files')
+          PY
+      - name: Start the dashboard
+        run: docker compose up -d
       - name: Verify the website and saved projects
         run: |
-          for attempt in $(seq 1 60); do
+          for attempt in $(seq 1 45); do
             if curl -fsS http://127.0.0.1:8000/ -o /tmp/dashboard-home.html; then
               break
             fi
-            sleep 3
+            sleep 2
           done
           grep -q 'XAI Regression Monitor' /tmp/dashboard-home.html
           docker compose exec -T dashboard python -c "from xai_regression.projects import ProjectStore; p=ProjectStore('/app/artifacts/projects').list_projects(); assert len(p) == 8, len(p); assert sum(len(x['versions']) for x in p) == 61"
