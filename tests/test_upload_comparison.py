@@ -189,6 +189,8 @@ class UploadComparisonTests(unittest.TestCase):
             _explanation_similarity([[1.0, -1.0]], [[-1.0, 1.0]]), -1.0
         )
         self.assertIsNone(_explanation_similarity([[1.0]], None))
+        self.assertIsNone(_explanation_similarity([[1.0]], [[0.0]]))
+        self.assertIsNone(_explanation_similarity([[0.0]], [[0.0]]))
 
     def test_manifest_requires_classification_and_trust_acknowledgement(self):
         with self.assertRaisesRegex(ValueError, "classification only"):

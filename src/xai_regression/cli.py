@@ -189,7 +189,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve_parser.add_argument(
         "--report",
-        default="artifacts/experiment_08_unified_report/reports/summary.json",
+        default="examples/reports/summary.json",
     )
     serve_parser.add_argument("--host", default="127.0.0.1")
     serve_parser.add_argument("--port", type=int, default=8000)

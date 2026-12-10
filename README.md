@@ -5,12 +5,27 @@ assessment are available in
 [`docs/FINAL_EVALUATION_SUMMARY.md`](docs/FINAL_EVALUATION_SUMMARY.md).
 Exact files, expected results and click order for a supervisor demonstration
 are recorded in [`docs/LIVE_DEMO_GUIDE.md`](docs/LIVE_DEMO_GUIDE.md).
-Ready-to-upload example models and datasets are in
+Grouped nine-version project models and datasets are in
+[`examples/projects/`](examples/projects/README.md); smaller one-off bundles remain in
 [`examples/upload_bundles/`](examples/upload_bundles/).
-To run the original interactive upload website on your own computer, see
+To run or deploy the interactive website, see
 [`docs/TEACHER_LOCAL_DEPLOYMENT.md`](docs/TEACHER_LOCAL_DEPLOYMENT.md).
 
+For a trusted local deployment with Docker Compose, run `docker compose up --build -d`
+and open <http://127.0.0.1:8000/>. The three grouped examples are imported on
+first startup and saved in a persistent volume. The upload backend is not safe
+to expose to arbitrary public users because it loads `.joblib` files.
+
 An FYP project for detecting unexpected changes in model explanations across machine-learning model versions.
+
+## Official MNIST nine-version timeline
+
+The reproducible 28×28 MNIST CNN example trains nine related versions for 20
+epochs each, saves their parent design and validation checkpoint, and evaluates
+all 10,000 official test images on one fixed website dataset. See
+[`docs/MNIST_NINE_VERSION_TIMELINE.md`](docs/MNIST_NINE_VERSION_TIMELINE.md)
+for the protocol, reproduction command, upload files, and measured results.
+This is distinct from the older 8×8 scikit-learn Digits demonstration.
 
 Every pull request is automatically checked on Python 3.11 and 3.13 using the
 complete unit-test suite. The same verification can be run locally with:
@@ -360,7 +375,7 @@ on up to 64 fixed rows, the first 50 features, and three deterministic shuffles
 per feature. All versions use the same rows and permutations. Their feature
 ranks are saved in the project backup. Compare ranks within one method;
 unsupported models show an availability reason. Image classification projects
-with `image_shape` can calculate a separate, fixed eight-sample explanation
+with `image_shape` can calculate a separate, fixed audit of up to 48 image explanations
 audit across every saved version. The view shows the original image when the
 project also contains an image ZIP, compact maps, per-sample cosine similarity,
 and a version trend against the saved baseline. Similarity is reported only
@@ -443,8 +458,9 @@ manifest under `artifacts/demo_image_upload/`. Upload the first two model files,
 select the other two together under **Additional models**, and use **Compare
 uploaded models** to demonstrate model ranking and concrete image-level
 improvements and regressions.
-This uses scikit-learn's bundled 8×8 handwritten digits so the demo is fully
-offline; true MNIST and CIFAR-10 remain the next dataset integrations.
+This particular bundle uses scikit-learn's bundled 8×8 handwritten digits for
+an offline example. The separate official 28×28 MNIST nine-version CNN study
+is documented above.
 
 Run the complementary close-version benchmark with:
 
@@ -579,6 +595,24 @@ The output under `artifacts/wine_multiclass_model_demo/` contains four trusted
 `manifest.json`, and a machine-readable summary. On the upload page choose
 Classification, select the first two models as the initial pair, add the other
 two under Additional models, then upload `samples.csv` and `manifest.json`.
+
+For a saved multi-class timeline that demonstrates LIME on a non-tree model,
+run `PYTHONPATH=src python scripts/prepare_wine_logistic_timeline.py`. The
+generated `artifacts/progressive_wine_logistic/` bundle contains six versions
+of the same scaled logistic-regression pipeline on one fixed 54-row Wine test
+set. Each version warm-starts from the previous one while changing the
+regularization parameter `C`; the timeline includes both improvements and a
+later regression. Create a classification project with `samples.csv`,
+`manifest.json`, V1 as the first model, V2–V6 in order as historical models,
+and select **LIME only**. `TIMELINE_GUIDE.json` records the provenance and
+per-version metrics. Tree SHAP is intentionally not selected for this
+non-tree example.
+
+For a complementary saved regression timeline, use the existing
+`artifacts/progressive_friedman/` bundle: `samples.csv`, `manifest.json`, and
+V1–V9 GradientBoostingRegressor files in order. All nine versions use the same
+300 held-out rows; the results page plots MAE and calculates permutation
+feature importance rather than classification SHAP or LIME.
 
 Generate a broader five-family Iris demonstration with:
 
@@ -1087,6 +1121,17 @@ each path to its underlying examples.
 The completed width-change study, including official-test class transitions,
 paired results, explanation-map audit and the ready-to-upload bundle, is in
 [`docs/CIFAR10_DIRECTIONAL_VERSION_COMPARISON.md`](docs/CIFAR10_DIRECTIONAL_VERSION_COMPARISON.md).
+
+For a larger local image demo using already trained checkpoints, run
+`MPLCONFIGDIR=/tmp/xai-matplotlib-cache PYTHONPATH=src .venv/bin/python scripts/prepare_cifar10_checkpoint_study.py --create-project`.
+It saves **CIFAR-10 CNN checkpoint study (9 models)** with one fixed 1,000-image
+test set and nine models: seeds 42, 43 and 44, each at epoch 5, its
+validation-selected best epoch and epoch 80. All nine use the same six-layer
+CNN architecture. They are independent training runs grouped by seed and
+checkpoint stage, not successive architecture releases. The explanation page
+audits 48 evenly spaced images with a paged thumbnail grid and 32×32 Grad-CAM
+display maps. The generated files and provenance guide are under
+`artifacts/cifar10_cnn_checkpoint_study/`.
 The width change was repeated with a matched seed 43 pair; its prediction
 transitions and full 1,000-image explanation audit are documented in
 [`docs/CIFAR10_WIDTH_REPEAT_RESULT.md`](docs/CIFAR10_WIDTH_REPEAT_RESULT.md).

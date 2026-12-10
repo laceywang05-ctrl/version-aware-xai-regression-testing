@@ -1,0 +1,20 @@
+{
+  "task": "regression",
+  "label_column": "target",
+  "id_column": "sample_id",
+  "feature_columns": [
+    "x1",
+    "x2",
+    "x3",
+    "x4",
+    "x5",
+    "x6",
+    "x7",
+    "x8",
+    "x9",
+    "x10"
+  ],
+  "dataset_note": "Synthetic Friedman #1: 1,000 rows, 10 numeric features, noise 1.0; fixed 700/300 train/test split (seed 42).",
+  "trusted_model_files": true,
+  "explanation_method": "auto"
+}

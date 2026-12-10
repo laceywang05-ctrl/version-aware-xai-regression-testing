@@ -28,8 +28,22 @@ binds to `127.0.0.1` by default and does not upload data externally.
 
 ## Saved projects and model timeline
 
-Run `PYTHONPATH=src python -m xai_regression serve` and open the upload page.
-Use **Create a new project** once to supply its name, task, labelled CSV,
+Run `PYTHONPATH=src python -m xai_regression serve` and open the dashboard.
+The home page has **Create a project** and **Open an existing project**. The
+project library searches saved timelines by name, dataset, or model. Opening a
+project shows the version performance chart immediately, with hover details for
+each saved model. **Version details** opens an aligned model history with upload
+times. **Upload version** opens the saved-project upload form. **View results**
+opens four result categories; each category leads to focused analysis pages.
+The reference and candidate selectors accept any two distinct saved versions,
+including a newer reference against an older candidate. The home page also links to a
+separate one-off comparison that does not save a project.
+In the project library, **More → Delete project** moves a project and all its
+saved files to `artifacts/projects/.trash/<project-id>/`. It disappears from the
+active list and can be restored under **More filters and project tools →
+Recently deleted projects**. No model is rerun during restoration.
+
+Use **Create a project** once to supply its name, task, labelled CSV,
 manifest, optional image ZIP, and first trusted `.joblib` model. The server
 also accepts multiple historical models at creation. Review their displayed
 V2, V3, … order and use the arrow buttons to correct it before submitting.
@@ -49,7 +63,7 @@ projects without a digest show limited verification. The audit also checks
 sample alignment and recomputes the headline metric from the saved rows.
 It never loads model files or reruns predictions. Download the JSON audit to
 retain its detailed status. API: `GET /api/projects/{id}/audit`.
-In **Compare saved versions**, expand **Trace one sample through every version**
+Under **View results → Samples and errors**, open **One sample's history**
 and open a sample to save a review status and a short note. The statuses are
 Needs review, Investigating, Resolved, Accepted risk, and Unreviewed. The
 review changes no predictions. Expand **Review saved samples and track
@@ -81,9 +95,9 @@ in that model. Open **Add version note** or **Edit version note**, enter up to
 240 characters, and save. Notes remain with the project across restarts and
 later uploads; they can be cleared without changing model predictions.
 
-**Compare saved versions** opens a result panel only when requested. Its line
-chart shows overall accuracy (classification) or MAE (regression) in saved
-version order. For classification, choose an actual class to plot its accuracy
+The project overview line chart shows overall accuracy (classification) or MAE
+(regression) in saved version order. For classification, choose an actual class in
+the focused results to plot its accuracy
 across versions. The panel also shows every earlier version compared with the
 latest as rows with comparison bars, the full per-class table, and up to 100
 changed samples. For classification, green bars count wrong-to-correct samples
@@ -93,12 +107,24 @@ shared scale. Higher accuracy and lower MAE are better; chart axes show the
 plotted range.
 For tabular projects, expand **How did feature explanations change across
 versions?** and click **Calculate and save explanation rankings**.
+When creating a project or uploading new versions, choose **Auto**, **Tree SHAP**,
+or **LIME** for tabular classification. The choice is saved with each uploaded
+version. Auto calculates both methods where available; a specific choice
+calculates only that method. One upload of multiple models applies the same
+choice to all models in that batch. The image explanation method still comes
+from the manifest, and regression uses permutation importance.
 Classification offers Tree SHAP and LIME; regression offers MAE permutation
 importance. Tree SHAP uses at most 50 rows, LIME uses 8 deterministic rows,
 and regression uses up to 64 fixed rows, 50 features, and three deterministic
 shuffles per feature. The calculation runs only when requested and then stays
 in the project backup.
 Raw importance values from different methods should not be compared directly.
+The project upload forms show an explicit method choice for tabular classification.
+After **Calculate and save explanation history**, the result page lists, for each
+version, the requested method and whether Tree SHAP or LIME actually ran,
+was unavailable, or was not selected. The method picker below that status
+table changes which saved ranking is displayed; it does not rerun a different
+method for versions uploaded with a single-method choice.
 The panel compares each version with the project's saved baseline using
 accuracy or MAE change, Spearman rank correlation across all features, and overlap
 between the top five nonzero features. Tied importances receive tied ranks.
@@ -106,9 +132,12 @@ Constant rankings have no defined correlation and show a dash. These values
 are descriptive and are not an automatic explanation-regression decision.
 If a model does not support a method, the view shows why. For image
 classification projects with `image_shape`, the same panel calculates a
-fixed eight-sample audit across saved versions. Select a target version to
+fixed audit of up to 48 evenly spaced samples across saved versions. Select a target version to
 compare with the saved baseline; expand a sample to see its original image
-(when an image ZIP was saved) and both compact explanation maps. Cosine
+(when an image ZIP was saved) and both explanation maps in a paged image grid.
+Display maps retain up to 32×32 spatial cells, while cosine similarity uses
+compact 8×8 maps. Grad-CAM's blue-to-red scale denotes lower-to-higher
+activation; signed maps use blue for opposition and red for support. Cosine
 similarity appears only when the predicted class and explanation method match.
 The audit can be downloaded as CSV for all saved versions. It is descriptive
 and does not set a drift threshold. Regression additionally
@@ -125,8 +154,9 @@ Click **Inspect** on a row to see its individual sample changes.
 notes, metrics, the latest-versus-earlier and step-by-step changes, and class changes when
 available. It contains aggregate results only; model files and individual
 sample rows are not included.
-The summary at the top compares the project's saved baseline with the latest
-version on the same samples. The pair picker starts with those two versions;
+The project overview summarizes the latest version against the immediately
+previous saved version. In **View results**, the pair picker starts with the
+project's saved baseline and latest version;
 use **Inspect saved baseline and latest** for their sample details, or choose
 another historical pair. Saving a different baseline updates this default.
 For classification projects, expand **Review cases across saved versions** to
@@ -427,6 +457,11 @@ selected CSV header locally and provides selectors for the label, sample ID,
 image filename, and image dimensions. It excludes those metadata columns and
 uses the remaining columns as ordered model inputs. Users must still explicitly
 confirm that joblib files come from a trusted source.
+The one-off upload form also shows **Explanation method for this run** without
+opening the manifest builder. When a JSON manifest is uploaded, its method
+populates this selector; changing the selector overrides that field for this
+run only. The result page displays the requested and actually available
+methods separately.
 
 For image display, set `image_column` in the manifest and use that CSV column
 to reference the exact relative filename inside the ZIP, for example

@@ -689,7 +689,16 @@ async function updateManifestBuilder() {
 }
 
 function selectedManifestFile() {
-  if (elements.manifestUpload.files[0]) return elements.manifestUpload.files[0];
+  if (elements.manifestUpload.files[0]) {
+    const uploaded = elements.manifestUpload.files[0];
+    const checked = state.uploadedManifestCheck;
+    if (checked?.file !== uploaded || checked.status !== "checked" || checked.error || !checked.value || typeof checked.value !== "object" || Array.isArray(checked.value)) {
+      throw new Error("Wait for the uploaded manifest to be checked, or select a valid JSON manifest.");
+    }
+    if (elements.uploadTaskSelector.value === "regression") return uploaded;
+    const manifest = { ...checked.value, explanation_method: elements.manifestExplanationMethod.value };
+    return new File([JSON.stringify(manifest, null, 2)], uploaded.name, { type: "application/json" });
+  }
   const labelColumn = elements.manifestLabelColumn.value;
   if (!labelColumn) throw new Error("Choose the CSV label column or upload a manifest.");
   if (!elements.manifestTrustModels.checked) {

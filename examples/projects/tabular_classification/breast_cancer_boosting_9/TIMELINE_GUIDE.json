@@ -1,0 +1,70 @@
+{
+  "purpose": "Synthetic ordered development timeline for reviewing the project UI; not historical model releases.",
+  "architecture": "GradientBoostingClassifier",
+  "fixed_parameters": {
+    "max_depth": 2,
+    "learning_rate": 0.05,
+    "random_state": 42
+  },
+  "changed_parameter": "n_estimators, increased with warm_start=True so each version extends the previous fitted ensemble",
+  "training_rows": 398,
+  "heldout_rows": 171,
+  "evaluation": "Every model is evaluated on the same untouched held-out rows in samples.csv.",
+  "version_order": [
+    {
+      "version": 1,
+      "filename": "model_v01_trees001.joblib",
+      "boosting_stages": 1,
+      "heldout_accuracy": 0.625731
+    },
+    {
+      "version": 2,
+      "filename": "model_v02_trees002.joblib",
+      "boosting_stages": 2,
+      "heldout_accuracy": 0.625731
+    },
+    {
+      "version": 3,
+      "filename": "model_v03_trees004.joblib",
+      "boosting_stages": 4,
+      "heldout_accuracy": 0.625731
+    },
+    {
+      "version": 4,
+      "filename": "model_v04_trees008.joblib",
+      "boosting_stages": 8,
+      "heldout_accuracy": 0.929825
+    },
+    {
+      "version": 5,
+      "filename": "model_v05_trees016.joblib",
+      "boosting_stages": 16,
+      "heldout_accuracy": 0.929825
+    },
+    {
+      "version": 6,
+      "filename": "model_v06_trees032.joblib",
+      "boosting_stages": 32,
+      "heldout_accuracy": 0.929825
+    },
+    {
+      "version": 7,
+      "filename": "model_v07_trees064.joblib",
+      "boosting_stages": 64,
+      "heldout_accuracy": 0.935673
+    },
+    {
+      "version": 8,
+      "filename": "model_v08_trees128.joblib",
+      "boosting_stages": 128,
+      "heldout_accuracy": 0.929825
+    },
+    {
+      "version": 9,
+      "filename": "model_v09_trees256.joblib",
+      "boosting_stages": 256,
+      "heldout_accuracy": 0.953216
+    }
+  ],
+  "review_flow": "Create a project with V1 through V5; append V6 through V9 in one ordered upload, then click Compare saved versions."
+}

@@ -44,6 +44,13 @@ MAX_REVIEW_FILE_BYTES = 8 * 1024 * 1024
 DECISION_STATUSES = ("approved", "needs_work", "deferred")
 MAX_DECISION_EVENTS = 1000
 MAX_DECISION_FILE_BYTES = 1024 * 1024
+TABULAR_EXPLANATION_METHODS = ("auto", "tree_shap", "lime")
+
+
+def _selected_explanation_method(value: str) -> str:
+    if value not in TABULAR_EXPLANATION_METHODS:
+        raise ValueError("Choose Auto, Tree SHAP, or LIME for tabular classification explanations.")
+    return value
 
 
 def _review_rows(records: list[list[dict]], baseline: int, target: int) -> tuple[dict, list[dict]]:
@@ -364,6 +371,20 @@ def _small_image_map(value: object) -> list[list[float]] | None:
     return compact
 
 
+def _display_image_map(value: object) -> list[list[float]] | None:
+    """Keep up to 32 by 32 spatial cells for the visible explanation map."""
+    if value is None:
+        return None
+    try:
+        array = np.asarray(value, dtype=float)
+    except (TypeError, ValueError):
+        return None
+    if array.ndim != 2 or not array.size or not np.isfinite(array).all():
+        return None
+    rows = np.array_split(array, min(array.shape[0], 32), axis=0)
+    return [[round(float(np.mean(cell)), 5) for cell in np.array_split(row, min(array.shape[1], 32), axis=1)] for row in rows]
+
+
 class ProjectStore:
     """Store trusted local model files and evaluation snapshots outside the web root."""
 
@@ -398,6 +419,59 @@ class ProjectStore:
             except (OSError, ValueError, json.JSONDecodeError):
                 continue
         return sorted(projects, key=lambda item: item["created_at"])
+
+    def list_deleted_projects(self) -> list[dict]:
+        """List recoverable projects moved out of the active library."""
+        trash = self.root / ".trash"
+        projects = []
+        if trash.is_symlink():
+            raise ValueError("Project trash path is invalid.")
+        for path in trash.glob("*/project.json"):
+            try:
+                projects.append(self._read(path.parent))
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+        return sorted(projects, key=lambda item: item.get("deleted_at", ""), reverse=True)
+
+    def delete_project(self, project_id: str) -> dict:
+        """Move a project and its saved files to local recoverable trash."""
+        with self._lock:
+            directory = self._directory(project_id)
+            if directory.is_symlink():
+                raise ValueError("Project directory is invalid.")
+            trash = self.root / ".trash"
+            if trash.is_symlink():
+                raise ValueError("Project trash path is invalid.")
+            trash.mkdir(exist_ok=True)
+            destination = trash / project_id
+            if destination.exists():
+                raise ValueError("A deleted copy of this project already exists.")
+            metadata = self._read(directory)
+            directory.rename(destination)
+            metadata["deleted_at"] = _now()
+            self._write(destination / "project.json", metadata)
+            self._image_names.pop(project_id, None)
+            return metadata
+
+    def restore_deleted_project(self, project_id: str) -> dict:
+        """Return a deleted project to the active library without rerunning models."""
+        if not re.fullmatch(r"[0-9a-f]{32}", project_id):
+            raise ValueError("Invalid project ID.")
+        with self._lock:
+            trash = self.root / ".trash"
+            if trash.is_symlink():
+                raise ValueError("Project trash path is invalid.")
+            source = trash / project_id
+            if source.is_symlink() or not (source / "project.json").is_file():
+                raise ValueError("Deleted project not found.")
+            destination = self.root / project_id
+            if destination.exists():
+                raise ValueError("An active project with this ID already exists.")
+            metadata = self._read(source)
+            source.rename(destination)
+            metadata.pop("deleted_at", None)
+            self._write(destination / "project.json", metadata)
+            return metadata
 
     def rename_project(self, project_id: str, name: str) -> dict:
         """Change only the display name; saved evidence and the project ID stay fixed."""
@@ -679,7 +753,9 @@ class ProjectStore:
             regression = metadata["task"] == "regression"
             methods = ("permutation",) if regression else ("tree_shap", "lime")
             for version in metadata["versions"]:
-                if all(method in version.get("explanations", {}) for method in methods):
+                selected_method = version.get("explanation_method", "auto")
+                requested = ("permutation",) if regression else methods if selected_method == "auto" else (selected_method,)
+                if all(method in version.get("explanations", {}) for method in requested):
                     continue
                 number = version["number"]
                 filename = version["filename"]
@@ -688,10 +764,11 @@ class ProjectStore:
                 if regression:
                     summaries = {"permutation": _regression_permutation_summary(model, features, labels)}
                 else:
-                    summaries = {
-                        "tree_shap": _tabular_shap_summary(model, features.iloc[:50]),
-                        "lime": _tabular_lime_summary(model, features, max_rows=8),
-                    }
+                    summaries = {}
+                    if "tree_shap" in requested:
+                        summaries["tree_shap"] = _tabular_shap_summary(model, features.iloc[:50])
+                    if "lime" in requested:
+                        summaries["lime"] = _tabular_lime_summary(model, features, max_rows=8)
                 version.setdefault("explanations", {}).update(summaries)
                 changed = True
             if changed:
@@ -704,7 +781,8 @@ class ProjectStore:
                     {"version": version["number"],
                      f"{metric_name}_change": version["metrics"][metric_name] - baseline["metrics"][metric_name],
                      **_compare_explanation_rankings(
-                         baseline["explanations"][method], version["explanations"][method]
+                         baseline.get("explanations", {}).get(method, {"available": False, "features": []}),
+                         version.get("explanations", {}).get(method, {"available": False, "features": []})
                      )}
                     for version in metadata["versions"]
                 ]
@@ -712,19 +790,21 @@ class ProjectStore:
                     "methods": list(methods),
                     "baseline_version": baseline["number"], "comparisons": comparisons,
                     "note": ("Permutation importance uses up to 64 fixed rows, the first 50 features, and 3 deterministic shuffles per feature for every version. Values are MAE increases after shuffling; compare rankings and inspect the MAE change against the saved baseline."
-                             if regression else "Rankings use the same saved dataset and feature order. Tree SHAP uses up to 50 rows; LIME uses up to 8 rows with deterministic sampling. Compare rankings within one method, not raw values across methods.")}
+                             if regression else "Each version uses its upload-time explanation choice. Auto calculates both available methods. Tree SHAP uses up to 50 rows; LIME uses up to 8 rows with deterministic sampling. Compare rankings within one method, not raw values across methods.")}
 
     def _image_explanation_timeline(self, directory: Path, metadata: dict, contract,
                                     features, labels) -> dict:
-        """Cache a small, fixed image audit for each saved classification model."""
-        count = min(len(features), 8)
+        """Cache a bounded, fixed image audit for each saved classification model."""
+        count = min(len(features), 48)
         indices = np.linspace(0, len(features) - 1, count, dtype=int)
         selected = features.iloc[indices]
         saved_rows = []
+        all_prediction_rows = []
         for version in metadata["versions"]:
             rows = json.loads((directory / f"v{version['number']}_predictions.json").read_text(encoding="utf-8"))["rows"]
             if len(rows) != len(features) or any(str(row["actual"]) != str(_json_value(label)) for row, label in zip(rows, labels)):
                 raise ValueError("Saved image predictions are not aligned to the project dataset.")
+            all_prediction_rows.append(rows)
             saved_rows.append([rows[index] for index in indices])
         sample_ids = [row["sample_id"] for row in saved_rows[0]]
         if any([row["sample_id"] for row in rows] != sample_ids for rows in saved_rows):
@@ -733,7 +813,8 @@ class ProjectStore:
         changed = False
         for version, rows in zip(metadata["versions"], saved_rows):
             cached = version.get("image_explanations")
-            if cached and cached.get("sample_ids") == sample_ids:
+            needs_display_map = max(contract.image_shape[:2]) > 8
+            if cached and cached.get("sample_ids") == sample_ids and (not needs_display_map or cached.get("display_maps")):
                 continue
             model = load_uploaded_model((directory / f"v{version['number']}.joblib").read_bytes(), version["filename"])
             validate_model_features(model, selected)
@@ -743,9 +824,11 @@ class ProjectStore:
             maps, info = _model_explanations(model, selected, predictions, contract.image_shape, contract.explanation_method)
             compact = [_small_image_map(value) for value in maps[:count]]
             compact.extend([None] * (count - len(compact)))
+            display_maps = [_display_image_map(value) for value in maps[:count]]
+            display_maps.extend([None] * (count - len(display_maps)))
             version["image_explanations"] = {
                 "sample_ids": sample_ids, "method": info["method"], "label": info["label"],
-                "note": info["note"], "maps": compact,
+                "note": info["note"], "maps": compact, "display_maps": display_maps,
             }
             changed = True
         if changed:
@@ -755,7 +838,7 @@ class ProjectStore:
         baseline = metadata["versions"][baseline_number - 1]
         baseline_rows = saved_rows[baseline_number - 1]
         comparisons = []
-        for version, rows in zip(metadata["versions"], saved_rows):
+        for version, rows, all_rows in zip(metadata["versions"], saved_rows, all_prediction_rows):
             first = baseline["image_explanations"]
             second = version["image_explanations"]
             compatible = first["method"] == second["method"] and first["method"] != "unavailable"
@@ -767,6 +850,9 @@ class ProjectStore:
             valid = [value for value in similarities if value is not None]
             comparisons.append({"version": version["number"], "method": second["method"],
                                 "same_prediction": sum(str(old["prediction"]) == str(new["prediction"]) for old, new in zip(baseline_rows, rows)),
+                                "full_prediction_agreement": sum(str(old["prediction"]) == str(new["prediction"])
+                                                                 for old, new in zip(all_prediction_rows[baseline_number - 1], all_rows)),
+                                "full_prediction_count": len(all_rows),
                                 "comparable": len(valid), "mean_similarity": float(np.mean(valid)) if valid else None,
                                 "similarities": similarities,
                                 "reason": None if compatible else "Explanation methods differ or are unavailable; map similarity is not comparable."})
@@ -777,7 +863,7 @@ class ProjectStore:
                             for index, sample_id in enumerate(sample_ids)],
                 "comparisons": comparisons,
                 "has_images": (directory / "images.zip").is_file() and bool(getattr(contract, "image_column", None)),
-                "note": "Eight fixed, evenly spaced samples are audited across every saved version. Maps are reduced to at most 8×8 cells for the timeline. Similarity uses maps for the same predicted class and the same explanation method only; it is descriptive and has no automatic drift threshold."}
+                "note": f"Prediction agreement uses all {len(features)} labelled rows. Explanation maps use {count} fixed, evenly spaced samples across every saved version. Display maps retain up to 32×32 spatial cells; similarity uses compact 8×8 maps only where predictions and explanation methods agree and both maps have nonzero activation. The audit is descriptive and has no automatic drift threshold."}
 
     def export_project(self, project_id: str) -> bytes:
         """Pack one complete project for transfer to another local installation."""
@@ -1077,13 +1163,17 @@ class ProjectStore:
             raise ValueError("Sample image is missing from the archive.") from error
         return media_type, content
 
-    def create_project(self, *, name: str, task: str, dataset: tuple[str, bytes], manifest: bytes, model: tuple[str, bytes], images: tuple[str, bytes] | None = None, history_models: list[tuple[str, bytes]] | None = None) -> dict:
+    def create_project(self, *, name: str, task: str, dataset: tuple[str, bytes], manifest: bytes, model: tuple[str, bytes], images: tuple[str, bytes] | None = None, history_models: list[tuple[str, bytes]] | None = None, explanation_method: str = "auto") -> dict:
         name = _safe_name(name)
+        explanation_method = _selected_explanation_method(explanation_method)
         if task not in {"classification", "regression"}:
             raise ValueError("Task must be classification or regression.")
         if task == "regression" and images:
             raise ValueError("Image ZIP is only supported for classification projects.")
         contract, features, labels, ids = _features_and_labels(task, dataset, manifest)
+        data_kind = "image" if getattr(contract, "image_shape", None) or getattr(contract, "image_column", None) else "tabular"
+        if task != "classification" or data_kind == "image":
+            explanation_method = "auto"
         if task == "classification" and getattr(contract, "image_column", None) and not images:
             raise ValueError("Upload an image ZIP when manifest image_column is set.")
         if images:
@@ -1101,11 +1191,11 @@ class ProjectStore:
         project_id = uuid4().hex
         created = _now()
         versions = [
-            {"number": number, "filename": item[0], "created_at": created, "fingerprint": artifact_fingerprint(*item), "metrics": score["metrics"], "class_metrics": score["class_metrics"],
+            {"number": number, "filename": item[0], "created_at": created, "fingerprint": artifact_fingerprint(*item), "metrics": score["metrics"], "class_metrics": score["class_metrics"], "explanation_method": explanation_method,
              "prediction_sha256": _prediction_digest(score["predictions"])}
             for number, (item, score) in enumerate(zip(models, scores), start=1)
         ]
-        metadata = {"id": project_id, "name": name, "task": task, "created_at": created, "dataset": artifact_fingerprint(*dataset),
+        metadata = {"id": project_id, "name": name, "task": task, "created_at": created, "dataset": artifact_fingerprint(*dataset), "data_kind": data_kind,
                     "manifest_sha256": hashlib.sha256(manifest).hexdigest(),
                     "images_sha256": hashlib.sha256(images[1]).hexdigest() if images else None,
                     "sample_count": len(ids), "feature_count": len(features.columns), "baseline_version": 1, "versions": versions}
@@ -1127,10 +1217,11 @@ class ProjectStore:
         """Keep the single-model API available for existing callers."""
         return self.add_versions(project_id, [model])
 
-    def add_versions(self, project_id: str, models: list[tuple[str, bytes]]) -> dict:
+    def add_versions(self, project_id: str, models: list[tuple[str, bytes]], explanation_method: str = "auto") -> dict:
         """Evaluate and append an ordered batch against the fixed project data."""
         if not models:
             raise ValueError("Upload at least one model for the new versions.")
+        explanation_method = _selected_explanation_method(explanation_method)
         with self._lock:
             directory = self._directory(project_id)
             metadata = self._read(directory)
@@ -1138,13 +1229,15 @@ class ProjectStore:
                 raise ValueError("Restore this archived project before uploading new versions.")
             dataset = (metadata["dataset"]["filename"], (directory / "dataset.csv").read_bytes())
             manifest = (directory / "manifest.json").read_bytes()
-            _, features, labels, ids = _features_and_labels(metadata["task"], dataset, manifest)
+            contract, features, labels, ids = _features_and_labels(metadata["task"], dataset, manifest)
+            if metadata["task"] != "classification" or getattr(contract, "image_shape", None) or getattr(contract, "image_column", None):
+                explanation_method = "auto"
             # Check every model before publishing any new version.
             scores = [_score(metadata["task"], model, features, labels, ids) for model in models]
             first_number = len(metadata["versions"]) + 1
             created = _now()
             versions = [
-                {"number": number, "filename": model[0], "created_at": created, "fingerprint": artifact_fingerprint(*model), "metrics": scored["metrics"], "class_metrics": scored["class_metrics"],
+                {"number": number, "filename": model[0], "created_at": created, "fingerprint": artifact_fingerprint(*model), "metrics": scored["metrics"], "class_metrics": scored["class_metrics"], "explanation_method": explanation_method,
                  "prediction_sha256": _prediction_digest(scored["predictions"])}
                 for number, (model, scored) in enumerate(zip(models, scores), start=first_number)
             ]
@@ -1785,11 +1878,14 @@ class ProjectStore:
         if offset < 0 or not 1 <= limit <= 100:
             raise ValueError("Sample offset must be non-negative and page size must be 1 to 100.")
         metadata, rows, counts, classes = self._history_frontier_data(project_id)
-        if category is not None and category not in counts:
+        allowed_categories = set(counts) | ({"latest_correct", "latest_wrong"} if metadata["task"] == "classification" else set())
+        if category is not None and category not in allowed_categories:
             raise ValueError("Unknown historical frontier category.")
         if class_label is not None and (metadata["task"] != "classification" or class_label not in {item["label"] for item in classes}):
             raise ValueError("Unknown actual class filter.")
-        filtered = [row for row in rows if (category is None or row["category"] == category)
+        filtered = [row for row in rows if (category is None or row["category"] == category
+                    or category == "latest_correct" and row.get("latest_correct")
+                    or category == "latest_wrong" and row.get("latest_correct") is False)
                     and (class_label is None or str(row["actual"]) == class_label)]
         priority = {key: index for index, key in enumerate(counts)}
         filtered.sort(key=lambda row: (priority[row["category"]], row["sample_id"]))
@@ -1810,7 +1906,8 @@ class ProjectStore:
                                     class_label: str | None = None) -> bytes:
         """Export every filtered case without page truncation or model execution."""
         metadata, rows, counts, classes = self._history_frontier_data(project_id)
-        if category is not None and category not in counts:
+        allowed_categories = set(counts) | ({"latest_correct", "latest_wrong"} if metadata["task"] == "classification" else set())
+        if category is not None and category not in allowed_categories:
             raise ValueError("Unknown historical frontier category.")
         if class_label is not None and (metadata["task"] != "classification" or class_label not in {item["label"] for item in classes}):
             raise ValueError("Unknown actual class filter.")
@@ -1825,7 +1922,10 @@ class ProjectStore:
                              "prior_best_absolute_error", "prior_worst_absolute_error", "latest_absolute_error",
                              "change_from_prior_best"])
         for row in rows:
-            if (category is not None and row["category"] != category) or (class_label is not None and str(row["actual"]) != class_label):
+            matches_category = category is None or row["category"] == category or (
+                category == "latest_correct" and row.get("latest_correct") is True) or (
+                category == "latest_wrong" and row.get("latest_correct") is False)
+            if not matches_category or (class_label is not None and str(row["actual"]) != class_label):
                 continue
             shared = [_safe_csv_cell(row["sample_id"]), _safe_csv_cell(row["actual"]), len(metadata["versions"]),
                       _safe_csv_cell(row["latest_prediction"]), row["category"]]
@@ -2074,15 +2174,15 @@ class ProjectStore:
         target_slice: str | None = None,
         offset: int = 0, limit: int = 100,
     ) -> dict:
-        """Inspect one earlier version against the selected later version."""
+        """Inspect any two distinct versions in reference-to-candidate order."""
         if offset < 0 or not 1 <= limit <= 100:
             raise ValueError("Sample offset must be non-negative and page size must be 1 to 100.")
         metadata = self.get_project(project_id)
         versions = metadata["versions"]
         if target is None:
             target = len(versions)
-        if not 1 <= against < target <= len(versions):
-            raise ValueError("Choose an earlier version and a later target version.")
+        if not (1 <= against <= len(versions) and 1 <= target <= len(versions) and against != target):
+            raise ValueError("Choose two different saved versions.")
         directory = self._directory(project_id)
         old_rows = json.loads((directory / f"v{against}_predictions.json").read_text(encoding="utf-8"))["rows"]
         new_rows = json.loads((directory / f"v{target}_predictions.json").read_text(encoding="utf-8"))["rows"]

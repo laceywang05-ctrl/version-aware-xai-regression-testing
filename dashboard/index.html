@@ -9,7 +9,8 @@
     />
     <title>XAI Regression Monitor</title>
     <link rel="stylesheet" href="styles.css?v=20261116-1" />
-    <link rel="stylesheet" href="projects.css?v=20261204-3" />
+    <link rel="stylesheet" href="projects.css?v=20261210-1" />
+    <link rel="stylesheet" href="project_shell.css?v=20261205-5" />
   </head>
   <body>
     <header class="site-header">
@@ -254,7 +255,7 @@
       </div>
 
       <div id="upload-view" class="dashboard-view">
-        <section id="project-workspace" class="content-section project-workspace" aria-labelledby="project-workspace-heading">
+        <section id="project-workspace" class="content-section project-workspace" aria-label="Project workspace">
           <div class="section-heading"><div><p class="eyebrow">Saved local workspaces</p><h2 id="project-workspace-heading">Projects and model timeline</h2></div><p>Create a project once. After that, upload only its next trusted model version.</p></div>
           <div class="project-picker"><label for="project-selector">Current project</label><select id="project-selector"><option value="">Choose a project</option></select><span id="project-storage-note">Projects are saved on this computer by the local dashboard server.</span></div>
           <section class="project-portfolio" aria-labelledby="project-portfolio-heading">
@@ -286,6 +287,7 @@
               <label>Labelled dataset (.csv)<input name="dataset" type="file" accept=".csv" required /></label>
               <label>Manifest (.json)<input name="manifest" type="file" accept=".json" required /></label>
               <label>First trusted model (.joblib)<input name="model" type="file" accept=".joblib" required /></label>
+              <label>Choose an explanation method for these models<select name="explanation_method"><option value="auto">Auto · try Tree SHAP and LIME</option><option value="tree_shap">Tree SHAP only</option><option value="lime">LIME only</option></select><small>For tabular classification. Tree SHAP needs a compatible tree model; LIME needs class probabilities. The results page will show which method actually ran. Image projects use the method in the manifest.</small></label>
               <label>Earlier model versions, V2 onward (optional)<input id="project-history-files" type="file" accept=".joblib" multiple /><small>Check their order below before saving. The local upload limit is 200 MB per request.</small></label>
               <div id="project-history-order" class="project-history-order" aria-live="polite"></div>
               <label>Sample images (.zip, optional)<input name="images" type="file" accept=".zip" /></label>
@@ -299,7 +301,7 @@
             <button id="export-project-backup" type="button" class="secondary-action">Download complete project backup</button>
             <div id="project-timeline" class="project-timeline" aria-label="Saved model versions"></div>
             <details id="project-audit-panel" class="project-audit-panel"><summary>Check saved project evidence</summary><div id="project-audit-content" aria-live="polite"></div></details>
-            <form id="add-version-form" class="project-version-form"><label>Upload one or more new trusted models<input id="project-new-models" type="file" accept=".joblib" multiple required /><small>Check their version order below. The last becomes the newest version.</small></label><div id="project-new-model-order" class="project-history-order" aria-live="polite"></div><label class="project-trust"><input id="version-trust" name="trusted" type="checkbox" required /> I trust these local model files.</label><button type="submit" class="primary-action">Evaluate and save new versions</button></form>
+            <form id="add-version-form" class="project-version-form"><label>Upload one or more new trusted models<input id="project-new-models" type="file" accept=".joblib" multiple required /><small>Check their version order below. The last becomes the newest version.</small></label><div id="project-new-model-order" class="project-history-order" aria-live="polite"></div><label>Choose an explanation method for these models<select name="explanation_method"><option value="auto">Auto · try Tree SHAP and LIME</option><option value="tree_shap">Tree SHAP only</option><option value="lime">LIME only</option></select><small>For tabular classification. Applies to every model in this upload. Results will show which method actually ran; image projects use the saved manifest.</small></label><label class="project-trust"><input id="version-trust" name="trusted" type="checkbox" required /> I trust these local model files.</label><button type="submit" class="primary-action">Evaluate and save new versions</button></form>
             <button id="compare-project-versions" type="button" class="secondary-action">Compare saved versions</button>
             <div id="project-comparison" class="project-comparison" hidden></div>
           </div>
@@ -360,22 +362,24 @@
               <input id="manifest-upload" name="manifest" type="file" accept=".json,application/json" />
               <button class="clear-upload-button" type="button" data-clear-upload="manifest-upload" hidden>Remove selected file</button>
             </label>
+            <label class="file-field classification-only">
+              <span>Explanation method for this run</span>
+              <small>This selection also overrides the method in an uploaded manifest. The results show which methods actually ran.</small>
+              <select id="manifest-explanation-method">
+                <option value="auto">Auto · run all compatible methods</option>
+                <option value="shap">Tree SHAP</option>
+                <option value="lime">LIME</option>
+                <option value="grad_cam">Grad-CAM</option>
+                <option value="integrated_gradients">Integrated Gradients</option>
+                <option value="pixel_occlusion">Pixel occlusion</option>
+              </select>
+            </label>
             <details id="manifest-builder" class="manifest-builder">
               <summary>Build manifest from CSV columns</summary>
               <p id="manifest-builder-message">Choose a labelled CSV first.</p>
               <div class="manifest-builder-grid">
                 <label>Label column <select id="manifest-label-column"><option value="">Choose CSV first</option></select></label>
                 <label>Sample ID <select id="manifest-id-column"><option value="">None</option></select></label>
-                <label class="classification-only">Explanation method
-                  <select id="manifest-explanation-method">
-                    <option value="auto">Auto · run all compatible methods</option>
-                    <option value="shap">SHAP</option>
-                    <option value="lime">LIME</option>
-                    <option value="grad_cam">Grad-CAM</option>
-                    <option value="integrated_gradients">Integrated Gradients</option>
-                    <option value="pixel_occlusion">Pixel occlusion</option>
-                  </select>
-                </label>
                 <label class="classification-only">Image filename <select id="manifest-image-column"><option value="">None</option></select></label>
                 <label class="classification-only">Image height <input id="manifest-image-height" type="number" min="1" placeholder="e.g. 28" /></label>
                 <label class="classification-only">Image width <input id="manifest-image-width" type="number" min="1" placeholder="e.g. 28" /></label>
@@ -855,7 +859,7 @@
       <span>FYP prototype</span>
       <span>Local processing · Saved projects remain on this computer</span>
     </footer>
-    <script src="app.js?v=20261116-1" defer></script>
-    <script src="projects.js?v=20261204-3" defer></script>
+    <script src="app.js?v=20261209-1" defer></script>
+    <script src="projects.js?v=20261210-2" defer></script>
   </body>
 </html>

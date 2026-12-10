@@ -195,7 +195,7 @@ def _handler_class(
             elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "candidate-decisions":
                 project_id = segments[2]
                 project_operation = "candidate-decisions"
-            elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] in {"rename", "archive"}:
+            elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] in {"rename", "archive", "delete", "restore"}:
                 project_id = segments[2]
                 project_operation = segments[3]
             if route not in {
@@ -233,6 +233,14 @@ def _handler_class(
                         raise ValueError("Archived must be true or false.")
                     archived = fields["archived"][1] == b"true"
                     self._send_json(200, project_store.set_archived(project_id, archived))
+                    return
+                if project_operation == "delete":
+                    if fields.get("confirm", ("", b""))[1] != b"delete":
+                        raise ValueError("Confirm project deletion.")
+                    self._send_json(200, project_store.delete_project(project_id))
+                    return
+                if project_operation == "restore":
+                    self._send_json(200, project_store.restore_deleted_project(project_id))
                     return
                 if project_operation == "import":
                     if fields.get("trusted", ("", b""))[1] != b"on":
@@ -302,6 +310,7 @@ def _handler_class(
                         model=fields["model"],
                         images=fields.get("images"),
                         history_models=history_models,
+                        explanation_method=fields.get("explanation_method", ("", b"auto"))[1].decode("utf-8"),
                     )
                     self._send_json(201, result)
                     return
@@ -318,7 +327,10 @@ def _handler_class(
                         models = [fields["model"]]
                     else:
                         raise ValueError("Upload at least one model for the new versions.")
-                    self._send_json(201, project_store.add_versions(project_id, models))
+                    self._send_json(201, project_store.add_versions(
+                        project_id, models,
+                        explanation_method=fields.get("explanation_method", ("", b"auto"))[1].decode("utf-8"),
+                    ))
                     return
                 required = {"dataset", "manifest"}
                 if route in {CLASSIFICATION_COMPARE_ROUTE, CLASSIFICATION_EXPLANATION_ROUTE, REGRESSION_COMPARE_ROUTE}:
@@ -398,6 +410,12 @@ def _handler_class(
             route = parsed.path
             if route == PROJECTS_ROUTE:
                 self._send_json(200, {"projects": project_store.list_projects()})
+                return
+            if route == PROJECTS_ROUTE + "/deleted":
+                try:
+                    self._send_json(200, {"projects": project_store.list_deleted_projects()})
+                except (OSError, ValueError) as error:
+                    self._send_json(400, {"error": str(error)})
                 return
             if route == PROJECTS_ROUTE + "/overview":
                 try:

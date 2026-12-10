@@ -44,6 +44,258 @@
   let newModelFiles = [];
   let decisionEvents = new AbortController();
 
+  const workspace = document.querySelector("#project-workspace");
+  const uploadView = document.querySelector("#upload-view");
+  const oneOffSections = [...uploadView.children].filter((item) => item !== workspace);
+  const oneOffVisibility = new Map(oneOffSections.map((item) => [item, item.hidden]));
+  const pages = {};
+  let activePage = "";
+  const pageHost = node("div", "project-page-host");
+  workspace.querySelector(":scope > .section-heading").remove();
+  workspace.prepend(pageHost);
+  workspace.insertBefore(message, pageHost);
+
+  function page(name, eyebrow, heading, description, backTo) {
+    const section = node("section", `project-page project-page-${name}`);
+    section.id = `projects-${name}`;
+    section.hidden = true;
+    if (backTo) {
+      const backLabels = { home: "Home", search: "All projects", open: "Project overview", results: "Results", categories: "Result categories" };
+      const back = node("button", "project-page-back", `← ${backLabels[backTo] || "Back"}`);
+      back.type = "button";
+      back.addEventListener("click", () => showPage(section.dataset.backTo || backTo));
+      section.append(back);
+    }
+    const header = node("div", "project-page-heading");
+    header.append(node("p", "eyebrow", eyebrow), node("h2", "", heading), node("p", "project-page-lead", description));
+    section.append(header);
+    pageHost.append(section);
+    pages[name] = section;
+    return section;
+  }
+
+  function showPage(name) {
+    if (activePage === "oneoff") oneOffSections.forEach((item) => oneOffVisibility.set(item, item.hidden));
+    activePage = name;
+    workspace.hidden = name === "oneoff";
+    oneOffBack.hidden = name !== "oneoff";
+    oneOffSections.forEach((item) => { item.hidden = name === "oneoff" ? oneOffVisibility.get(item) : true; });
+    Object.entries(pages).forEach(([key, section]) => { section.hidden = key !== name; });
+    if (name === "create") document.querySelector("#create-project-panel").open = true;
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+
+  const oneOffBack = node("button", "project-page-back project-oneoff-back", "← Projects home");
+  oneOffBack.type = "button";
+  oneOffBack.hidden = true;
+  oneOffBack.addEventListener("click", () => showPage("home"));
+  uploadView.insertBefore(oneOffBack, workspace);
+  const homePage = page("home", "Projects", "Choose how to begin",
+    "Create a new model timeline, or return to a project you already saved.");
+  const choices = node("div", "project-entry-choices");
+  for (const [name, title, description, action] of [
+    ["create", "Create a project", "Save your dataset and first model versions together. Future versions join this timeline.", "Create project →"],
+    ["search", "Open an existing project", "Search saved projects, inspect their history, and upload the next model version.", "Find project →"],
+  ]) {
+    const choice = node("button", `project-entry-choice project-entry-${name}`);
+    choice.type = "button";
+    choice.append(node("span", "project-entry-icon", name === "create" ? "+" : "⌕"),
+      node("strong", "", title), node("span", "project-entry-description", description),
+      node("span", "project-entry-action", action));
+    choice.addEventListener("click", () => showPage(name));
+    choices.append(choice);
+  }
+  homePage.append(choices);
+  const homeUtilities = node("div", "project-home-utilities");
+  homeUtilities.append(node("span", "", "Projects and model results are saved on this computer."));
+  const oneOffLink = node("button", "project-text-action", "One-off comparison without saving");
+  oneOffLink.type = "button";
+  oneOffLink.addEventListener("click", () => showPage("oneoff"));
+  homeUtilities.append(oneOffLink);
+  homePage.append(homeUtilities);
+  const importPanel = importForm.closest("details");
+  importPanel.classList.add("project-import-panel");
+  homePage.append(importPanel);
+
+  const searchPage = page("search", "Project library", "Open an existing project",
+    "Find a timeline, then inspect its versions or add the next model.", "home");
+  searchPage.append(picker.closest(".project-picker"));
+  const portfolio = portfolioList.closest(".project-portfolio");
+  searchPage.append(portfolio);
+  const advanced = node("details", "project-search-advanced");
+  advanced.append(node("summary", "", "More filters and project tools"));
+  advanced.append(portfolioDecision.closest("label"), portfolioSort.closest("label"),
+    portfolio.querySelector(".project-portfolio-actions"), boardDetails);
+  const deletedPanel = node("details", "project-deleted-panel");
+  deletedPanel.append(node("summary", "", "Recently deleted projects"));
+  const deletedList = node("div", "project-deleted-list");
+  deletedPanel.append(deletedList);
+  advanced.append(deletedPanel);
+  searchPage.append(advanced);
+
+  async function refreshDeletedProjects() {
+    if (!deletedPanel.open) return;
+    const { projects } = await request("/api/projects/deleted");
+    deletedList.replaceChildren();
+    if (!projects.length) { deletedList.append(node("p", "table-note", "No deleted projects.")); return; }
+    for (const project of projects) {
+      const row = node("div", "project-deleted-row");
+      row.append(node("span", "", `${project.name} · ${project.versions.length} saved versions`));
+      const restore = node("button", "secondary-action", "Restore project");
+      restore.type = "button";
+      restore.addEventListener("click", async () => {
+        restore.disabled = true;
+        try {
+          const form = new FormData(); form.append("restore", "true");
+          await request(`/api/projects/${encodeURIComponent(project.id)}/restore`, { method: "POST", body: form });
+          await refresh(project.id);
+          await refreshDeletedProjects();
+          message.textContent = `Restored ${project.name} with all saved versions.`;
+        } catch (error) { message.textContent = error.message; restore.disabled = false; }
+      });
+      row.append(restore);
+      deletedList.append(row);
+    }
+  }
+  deletedPanel.addEventListener("toggle", () => { refreshDeletedProjects().catch((error) => { message.textContent = error.message; }); });
+
+  const createPage = page("create", "New project", "Create a project",
+    "Set up the shared evaluation data once. Later, add new versions inside this project.", "home");
+  const createPanel = document.querySelector("#create-project-panel");
+  createPage.append(createPanel);
+  const group = (title, ...items) => {
+    const section = node("div", "project-create-group");
+    section.append(node("h3", "", title));
+    const fields = node("div", "project-create-fields");
+    fields.append(...items);
+    section.append(fields);
+    createForm.append(section);
+  };
+  group("Project details", createForm.querySelector('[name="name"]').closest("label"),
+    createForm.querySelector('[name="task"]').closest("label"));
+  group("Fixed evaluation data", createForm.querySelector('[name="dataset"]').closest("label"),
+    createForm.querySelector('[name="manifest"]').closest("label"),
+    createForm.querySelector('[name="images"]').closest("label"));
+  group("Model timeline", createForm.querySelector('[name="model"]').closest("label"),
+    historyInput.closest("label"), historyOrder,
+    createForm.querySelector('[name="explanation_method"]').closest("label"));
+  const createMethod = createForm.querySelector('[name="explanation_method"]').closest("label");
+  const versionMethod = versionForm.querySelector('[name="explanation_method"]').closest("label");
+  let createManifestIsImage = false;
+  const syncMethodChoice = () => {
+    createMethod.hidden = createForm.elements.task.value !== "classification" || createManifestIsImage;
+    versionMethod.hidden = selected?.task !== "classification" || selected?.data_kind === "image";
+  };
+  createForm.elements.task.addEventListener("change", syncMethodChoice);
+  createForm.elements.manifest.addEventListener("change", async () => {
+    const file = createForm.elements.manifest.files?.[0];
+    try {
+      const manifest = file ? JSON.parse(await file.text()) : {};
+      createManifestIsImage = !!(manifest.image_shape || manifest.image_column);
+    } catch { createManifestIsImage = false; }
+    syncMethodChoice();
+  });
+  syncMethodChoice();
+  createForm.append(createForm.querySelector(".project-trust"), createForm.querySelector('button[type="submit"]'));
+
+  const openPage = page("open", "Saved project", "Model timeline",
+    "Follow model performance across saved versions on the same labelled samples.", "search");
+  openPage.append(detail);
+  const title = node("h3", "project-open-title");
+  detail.prepend(title);
+  const actions = node("div", "project-open-actions");
+  const uploadTrigger = node("button", "primary-action", "+ Upload version");
+  uploadTrigger.type = "button";
+  compareButton.textContent = "View results →";
+  compareButton.classList.add("primary-action");
+  actions.append(uploadTrigger, compareButton);
+  detail.insertBefore(actions, archivedNote);
+  const timelinePanel = node("section", "project-open-panel project-timeline-panel");
+  timelinePanel.append(node("h3", "", "Saved versions"),
+    node("p", "table-note", "Select Details on a version to see its exact filename, upload time and notes."), timeline);
+  detail.insertBefore(timelinePanel, auditPanel);
+  const overviewChart = node("section", "project-open-panel project-overview-chart");
+  detail.insertBefore(overviewChart, timelinePanel);
+  const previousSummary = node("section", "project-open-panel project-previous-summary");
+  detail.insertBefore(previousSummary, timelinePanel);
+  const uploadPanel = node("details", "project-upload-panel");
+  uploadPanel.append(node("summary", "", "Upload new model versions"), versionForm);
+  uploadTrigger.addEventListener("click", () => {
+    showPage("upload");
+    uploadPanel.open = true;
+    newModelInput.focus();
+  });
+  detail.insertBefore(uploadPanel, auditPanel);
+  detail.insertBefore(auditPanel, comparison);
+
+  const versionsPage = page("versions", "Saved history", "Version details",
+    "Each card shows one uploaded model. The upload time is when it was saved in this project.", "open");
+  versionsPage.append(timelinePanel, exportButton, auditPanel);
+  const uploadPage = page("upload", "New version", "Upload model versions",
+    "The project's saved dataset and manifest are reused automatically.", "open");
+  uploadPage.append(uploadPanel);
+  const resultsPage = page("results", "Project results", "Explore the results",
+    "Choose a result category, then open the analysis you need.", "open");
+  const categoryPage = page("categories", "Result category", "",
+    "Choose the analysis you want to inspect.", "results");
+  const categoryChoices = node("div", "project-result-options");
+  categoryPage.append(categoryChoices);
+  const modulePage = page("module", "Result detail", "",
+    "Results are calculated from the saved versions and fixed test set.", "results");
+  modulePage.append(comparison);
+  const categories = [
+    { name: "Model comparisons", brief: "Pairwise changes, adjacent versions and all-model patterns.", items: [
+      ["comparisons", "Compare models", ".project-comparison-workspace"],
+      ["baseline", "Compare with baseline", ".project-baseline-versions-panel"],
+    ] },
+    { name: "Samples and errors", brief: "Trace a sample or review outcomes across the saved timeline.", items: [
+      ["sample", "One sample's history", ".project-sample-history"],
+      ["sample_overview", "Explore sample outcomes", ".project-sample-overview"],
+    ] },
+    { name: "Explanations and classes", brief: "Inspect feature explanations and class-level trends.", items: [
+      ["explanations", "Explanation history", ".project-explanations-panel"],
+      ["class", "Class or target trends", ".project-class-results"],
+    ] },
+    { name: "Human review (optional)", brief: "Add review notes and record a release decision. These notes do not change model metrics.", items: [
+      ["release", "Check latest model", ".project-candidate-check"],
+      ["reviews", "Add sample notes", ".project-sample-reviews-panel"],
+      ["decision", "Record a decision", ".project-decision-timeline-panel"],
+      ["cases", "Cases to review", ".project-review-panel"],
+    ] },
+  ];
+  const categoryGrid = node("div", "project-result-categories");
+  categories.forEach((category) => {
+    const button = node("button", "project-result-category"); button.type = "button";
+    button.append(node("strong", "", category.name), node("span", "", category.brief), node("b", "", "Explore →"));
+    button.addEventListener("click", () => {
+      categoryPage.querySelector("h2").textContent = category.name;
+      categoryPage.querySelector(".project-page-lead").textContent = category.brief;
+      categoryChoices.replaceChildren();
+      category.items.filter(([key]) => key !== "persistent" && key !== "cases" || selected?.task === "classification").forEach(([key, label]) => {
+        const option = node("button", "project-result-option", `${label} →`);
+        option.type = "button";
+        option.addEventListener("click", () => loadComparison(null, null, key));
+        categoryChoices.append(option);
+      });
+      showPage("categories");
+    });
+    categoryGrid.append(button);
+  });
+  resultsPage.append(categoryGrid);
+  function showModule(key) {
+    const item = categories.flatMap((category) => category.items).find(([id]) => id === key);
+    if (!item) return;
+    modulePage.querySelector("h2").textContent = item[1];
+    [...comparison.children].forEach((child) => {
+      child.hidden = !child.matches(item[2]);
+      if (!child.hidden && child.tagName === "DETAILS") child.open = true;
+    });
+    showPage("module");
+  }
+  compareButton.addEventListener("click", () => showPage("results"));
+
+  showPage("home");
+
   function renderAudit(report) {
     auditContent.replaceChildren();
     const state = node("p", `project-audit-state project-audit-${report.status}`,
@@ -165,19 +417,10 @@
 
   function renderPortfolio() {
     const projects = visiblePortfolioProjects();
-    const needingAttention = portfolioProjects.filter((project) => project.needs_attention).length;
-    const archivedCount = portfolioProjects.filter((project) => project.archived).length;
-    const openReviews = portfolioProjects.filter((project) => !project.archived).reduce((total, project) => total + project.open_reviews, 0);
     portfolioStats.replaceChildren();
-    [[portfolioProjects.length - archivedCount, "Active projects"], [archivedCount, "Archived projects"],
-      [needingAttention, "Projects needing attention"], [openReviews, "Open sample reviews"]].forEach(([value, label]) => {
-      const tile = node("div", "project-portfolio-stat");
-      tile.append(node("strong", "", String(value)), node("span", "", label));
-      portfolioStats.append(tile);
-    });
     portfolioList.replaceChildren();
     if (!projects.length) {
-      portfolioList.append(node("p", "table-note", portfolioProjects.length ? "No projects match these filters." : "No saved projects yet. Create one below to start a version timeline."));
+      portfolioList.append(node("p", "table-note", portfolioProjects.length ? "No projects match these filters." : "No saved projects yet. Return home to create one."));
       return;
     }
     for (const project of projects) {
@@ -186,25 +429,7 @@
       const header = node("div", "project-portfolio-card-header");
       header.append(node("strong", "", project.name), node("span", "project-portfolio-task", project.archived ? "Archived" : project.task));
       card.append(header);
-      card.append(node("p", "project-portfolio-meta", `${project.dataset} · ${project.sample_count} fixed samples · ${project.version_count} saved versions`));
-      const pair = node("p", "project-portfolio-pair");
-      pair.append(node("span", "", `Baseline V${project.baseline_version} ${portfolioMetric(project, project.baseline_metric)}`),
-        node("span", "", "→"), node("strong", "", `Latest V${project.latest_version} ${portfolioMetric(project, project.latest_metric)}`));
-      card.append(pair);
-      if (project.version_count > 1) {
-        const change = project.task === "classification" ? project.metric_change * 100 : project.metric_change;
-        const suffix = project.task === "classification" ? " pp accuracy" : " MAE (lower is better)";
-        card.append(node("p", project.improved ? "project-gain" : change === 0 ? "table-note" : "project-loss",
-          `${change > 0 ? "+" : ""}${change.toFixed(project.task === "classification" ? 1 : 3)}${suffix} from saved baseline`));
-      }
-      card.append(portfolioTrend(project));
-      const decisionKey = portfolioDecisionKey(project);
-      const decisionText = { none: "No decision for latest version", stale: "Decision needs recheck", approved: "Latest approved", needs_work: "Latest needs work", deferred: "Latest deferred", unavailable: "Decision file needs attention" }[decisionKey];
-      card.append(node("span", `project-portfolio-decision project-portfolio-${decisionKey.replaceAll("_", "-")}`, decisionText));
-      if (project.open_reviews) card.append(node("span", "project-portfolio-alert", `${project.open_reviews} open sample review${project.open_reviews === 1 ? "" : "s"}`));
-      if (project.review_error) card.append(node("span", "project-portfolio-alert", "Sample review file needs attention"));
-      if (project.needs_attention && !project.open_reviews && !project.review_error) card.append(node("span", "project-portfolio-alert", "Latest version needs a decision"));
-      card.append(node("p", "project-portfolio-meta", `Latest: ${project.latest_filename} · ${new Date(project.latest_at).toLocaleString()}`));
+      card.append(node("p", "project-portfolio-meta", `${project.version_count} saved versions · ${project.sample_count} fixed samples · latest V${project.latest_version}`));
       const open = node("button", "secondary-action", "Open timeline →");
       open.type = "button";
       open.addEventListener("click", async () => {
@@ -245,8 +470,33 @@
         } catch (error) { message.textContent = error.message; }
         finally { archive.disabled = false; }
       });
-      actions.append(open, rename, archive);
-      card.append(actions, renameForm);
+      const remove = node("button", "secondary-action project-delete-action", "Delete project");
+      remove.type = "button";
+      const deleteConfirm = node("div", "project-delete-confirm");
+      deleteConfirm.hidden = true;
+      deleteConfirm.append(node("p", "", `Move “${project.name}” and all its saved files to Recently deleted? You can restore it later.`));
+      const cancelDelete = node("button", "secondary-action", "Cancel");
+      cancelDelete.type = "button";
+      cancelDelete.addEventListener("click", () => { deleteConfirm.hidden = true; });
+      const confirmDelete = node("button", "primary-action", "Move to Recently deleted");
+      confirmDelete.type = "button";
+      confirmDelete.addEventListener("click", async () => {
+        confirmDelete.disabled = true;
+        const form = new FormData(); form.append("confirm", "delete");
+        try {
+          await request(`/api/projects/${encodeURIComponent(project.id)}/delete`, { method: "POST", body: form });
+          await refresh();
+          await refreshDeletedProjects();
+          showPage("search");
+          message.textContent = `Moved ${project.name} to Recently deleted. You can restore it under More filters and project tools.`;
+        } catch (error) { message.textContent = error.message; confirmDelete.disabled = false; }
+      });
+      deleteConfirm.append(cancelDelete, confirmDelete);
+      remove.addEventListener("click", () => { deleteConfirm.hidden = !deleteConfirm.hidden; });
+      const more = node("details", "project-portfolio-more");
+      more.append(node("summary", "", "More"), rename, archive, remove, renameForm, deleteConfirm);
+      actions.append(open, more);
+      card.append(actions);
       portfolioList.append(card);
     }
   }
@@ -439,6 +689,34 @@
     }
     container.append(node("p", "table-note", result.note));
     const versions = result.project.versions;
+    const requestedLabel = (method) => method === "tree_shap" ? "Tree SHAP" : method === "lime" ? "LIME" : "Auto";
+    const methodStatus = node("details", "project-method-status");
+    methodStatus.append(node("summary", "", `Explanation methods used by each version · ${versions.length} models`),
+      node("p", "table-note", "Requested is the upload setting. Used means the method actually produced a result for this model. Auto tries both Tree SHAP and LIME when supported."));
+    const statusTable = node("table", "comparison-table");
+    const statusHead = node("tr");
+    const statusMethods = result.project.task === "regression" ? ["permutation"] : ["tree_shap", "lime"];
+    const statusLabels = { tree_shap: "Tree SHAP", lime: "LIME", permutation: "Permutation importance" };
+    ["Model", "Requested", ...statusMethods.map((method) => statusLabels[method])].forEach((label) => statusHead.append(node("th", "", label)));
+    statusTable.append(statusHead);
+    versions.forEach((version) => {
+      const row = node("tr");
+      row.append(node("td", "", `V${version.number} · ${version.filename}`),
+        node("td", "", result.project.task === "regression" ? "Permutation importance" : requestedLabel(version.explanation_method)));
+      statusMethods.forEach((method) => {
+        const explanation = version.explanations?.[method];
+        const requested = result.project.task === "regression" || !version.explanation_method || version.explanation_method === "auto" || version.explanation_method === method;
+        const status = explanation?.available ? "Used" : requested ? "Unavailable" : "Not selected";
+        const cell = node("td", explanation?.available ? "project-method-used" : "", status);
+        if (explanation?.note) cell.title = explanation.note;
+        row.append(cell);
+      });
+      statusTable.append(row);
+    });
+    const statusScroll = node("div", "table-scroll");
+    statusScroll.append(statusTable);
+    methodStatus.append(statusScroll);
+    container.append(methodStatus);
     const picker = node("label", "project-class-picker", "Explanation method");
     const select = node("select");
     const methodLabels = { tree_shap: "Tree SHAP", lime: "LIME", permutation: "Permutation importance" };
@@ -449,18 +727,25 @@
     });
     picker.append(select);
     container.append(picker);
+    const selectedMethodNote = node("p", "table-note");
+    container.append(selectedMethodNote);
     const body = node("div", "");
     container.append(body);
     const draw = () => {
       body.replaceChildren();
       const method = select.value;
+      selectedMethodNote.textContent = method === "tree_shap"
+        ? "Showing Tree SHAP: contributions from compatible tree models, summarized as mean absolute feature importance."
+        : method === "lime"
+          ? "Showing LIME: local surrogate explanations on fixed sampled rows. Compare feature rankings within LIME."
+          : "Showing permutation importance: the change in MAE after shuffling each feature.";
       const available = versions.filter((version) => version.explanations?.[method]?.available);
       if (!available.length) {
-        body.append(node("p", "table-note", versions[0].explanations?.[method]?.note || "This method is unavailable for these models."));
+        body.append(node("p", "table-note", versions.map((version) => version.explanations?.[method]?.note).find(Boolean) || "This method was not selected for these uploaded versions."));
         return;
       }
       const missing = versions.filter((version) => !version.explanations?.[method]?.available);
-      if (missing.length) body.append(node("p", "table-note", `Unavailable for ${missing.map((version) => `V${version.number}`).join(", ")}: ${missing[0].explanations[method].note}`));
+      if (missing.length) body.append(node("p", "table-note", `Not shown for ${missing.map((version) => `V${version.number}`).join(", ")}. ${missing.map((version) => version.explanations?.[method]?.note).find(Boolean) || "That method was not selected when these versions were uploaded."}`));
       const baseline = versions.find((version) => version.number === Number(result.project.baseline_version)) || versions[0];
       const baselineFeatures = baseline.explanations[method]?.available ? baseline.explanations[method].features : [];
       const latestFeatures = versions.at(-1).explanations[method]?.available ? versions.at(-1).explanations[method].features : [];
@@ -587,7 +872,7 @@
     targetLabel.append(targetSelect);
     const filterLabel = node("label", "project-class-picker", "Samples");
     const filterSelect = node("select");
-    [["all", "All fixed samples"], ["same", "Same prediction"], ["changed", "Changed prediction"], ["comparable", "Comparable maps"]].forEach(([value, label]) => {
+    [["all", "All audited images"], ["same", "Same prediction"], ["changed", "Changed prediction"], ["comparable", "Comparable maps"]].forEach(([value, label]) => {
       const option = node("option", "", label);
       option.value = value;
       filterSelect.append(option);
@@ -597,24 +882,44 @@
     container.append(controls);
     const body = node("div", "project-image-audit-body");
     container.append(body);
-    const drawMap = (heading, map) => {
+    let visibleCount = 18;
+    const drawMap = (heading, map, method) => {
       const panel = node("div", "project-image-map-panel");
       panel.append(node("strong", "", heading));
       if (!Array.isArray(map) || !map.length || !Array.isArray(map[0])) {
         panel.append(node("p", "table-note", "No explanation map for this model and sample."));
         return panel;
       }
-      const grid = node("div", "project-image-map");
-      grid.style.gridTemplateColumns = `repeat(${map[0].length}, minmax(0, 1fr))`;
       const maximum = Math.max(...map.flat().map((value) => Math.abs(Number(value) || 0)), 0);
-      map.forEach((row) => row.forEach((value) => {
-        const cell = node("span", "project-image-map-cell");
-        const strength = maximum ? Math.abs(Number(value)) / maximum : 0;
-        cell.style.backgroundColor = Number(value) < 0 ? `rgba(232, 117, 60, ${0.1 + 0.8 * strength})` : `rgba(36, 133, 103, ${0.1 + 0.8 * strength})`;
-        cell.title = Number(value).toFixed(4);
-        grid.append(cell);
+      if (maximum === 0) {
+        panel.append(node("p", "table-note", method === "grad_cam"
+          ? "No positive Grad-CAM activation for this image; map similarity is undefined."
+          : "No nonzero attribution for this image; map similarity is undefined."));
+        return panel;
+      }
+      const canvas = node("canvas", "project-image-map");
+      canvas.width = map[0].length;
+      canvas.height = map.length;
+      const context = canvas.getContext("2d");
+      const pixels = context.createImageData(canvas.width, canvas.height);
+      const blend = (from, to, amount) => from.map((channel, index) => Math.round(channel + (to[index] - channel) * amount));
+      map.forEach((row, y) => row.forEach((raw, x) => {
+        const value = Number(raw) || 0;
+        const strength = maximum ? Math.min(1, Math.abs(value) / maximum) : 0;
+        let color;
+        if (method === "grad_cam") {
+          color = strength < 0.5
+            ? blend([40, 125, 174], [247, 249, 250], strength * 2)
+            : blend([247, 249, 250], [239, 100, 54], (strength - 0.5) * 2);
+        } else {
+          color = blend([247, 249, 250], value < 0 ? [40, 125, 174] : [239, 100, 54], strength);
+        }
+        const offset = (y * canvas.width + x) * 4;
+        pixels.data.set([...color, 255], offset);
       }));
-      panel.append(grid);
+      context.putImageData(pixels, 0, 0);
+      canvas.title = method === "grad_cam" ? "Grad-CAM: blue = lower activation, red = higher activation" : "Blue = contribution opposing the predicted class; red = supporting it";
+      panel.append(canvas);
       return panel;
     };
     const draw = () => {
@@ -626,7 +931,8 @@
       const targetMaps = target.image_explanations;
       const summary = node("div", "project-image-audit-summary");
       [["Reference", `V${baseline.number} · ${baseline.filename}`], ["Selected", `V${target.number} · ${target.filename}`],
-        ["Same prediction", `${comparison.same_prediction}/${result.samples.length}`], ["Comparable maps", `${comparison.comparable}/${result.samples.length}`],
+        [`Same prediction · all ${comparison.full_prediction_count.toLocaleString()} samples`, `${comparison.full_prediction_agreement.toLocaleString()}/${comparison.full_prediction_count.toLocaleString()}`],
+        ["Comparable maps · audit subset", `${comparison.comparable}/${result.samples.length}`],
         ["Mean map cosine", comparison.mean_similarity == null ? "—" : comparison.mean_similarity.toFixed(3)]].forEach(([label, value]) => {
         const card = node("div", "project-image-audit-stat");
         card.append(node("span", "", label), node("strong", "", value));
@@ -648,6 +954,9 @@
         history.append(line);
       });
       body.append(history);
+      body.append(node("p", "table-note", baselineMaps.method === "grad_cam" && targetMaps.method === "grad_cam"
+        ? "Heatmap colors: blue shows lower Grad-CAM activation; red shows higher activation. Each map uses its own color range."
+        : "Heatmap colors: blue opposes the predicted class; red supports it. Each map uses its own color range."));
       const exportButton = node("button", "secondary-action", "Download fixed-sample image audit (CSV)");
       exportButton.type = "button";
       exportButton.addEventListener("click", () => {
@@ -679,10 +988,23 @@
         return filterSelect.value === "all" || (filterSelect.value === "same" && same) ||
           (filterSelect.value === "changed" && !same) || (filterSelect.value === "comparable" && similarity != null);
       }).sort((a, b) => (a.similarity ?? Infinity) - (b.similarity ?? Infinity));
+      body.append(node("p", "table-note", `Showing ${Math.min(visibleCount, filtered.length)} of ${filtered.length} audited images in a grid. Select an image to inspect both heatmaps.`));
       if (!filtered.length) list.append(node("p", "table-note", "No fixed samples match this filter."));
-      filtered.forEach(({ sample, index, similarity }) => {
+      filtered.slice(0, visibleCount).forEach(({ sample, index, similarity }) => {
         const detail = node("details", "project-image-audit-sample");
-        const heading = node("summary", "", `${sample.sample_id} · actual ${sample.actual} · V${baseline.number} ${sample.predictions[baselineIndex]} → V${target.number} ${sample.predictions[targetIndex]} · cosine ${similarity == null ? "—" : similarity.toFixed(3)}`);
+        const heading = node("summary", "project-image-audit-summary-row");
+        if (result.has_images) {
+          const thumbnail = node("img", "project-image-audit-thumbnail");
+          thumbnail.src = `/api/projects/${encodeURIComponent(result.project.id)}/image?${new URLSearchParams({ sample_id: sample.sample_id })}`;
+          thumbnail.alt = "";
+          thumbnail.loading = "lazy";
+          heading.append(thumbnail);
+        }
+        const label = node("span", "project-image-audit-label");
+        label.append(node("strong", "", sample.sample_id),
+          node("small", "", `Actual ${sample.actual} · V${baseline.number} ${sample.predictions[baselineIndex]} → V${target.number} ${sample.predictions[targetIndex]}`),
+          node("small", "", `Map cosine ${similarity == null ? "—" : similarity.toFixed(3)}`));
+        heading.append(label);
         detail.append(heading);
         const content = node("div", "project-image-audit-images");
         if (result.has_images) {
@@ -690,16 +1012,27 @@
           image.src = `/api/projects/${encodeURIComponent(result.project.id)}/image?${new URLSearchParams({ sample_id: sample.sample_id })}`;
           image.alt = `Original image for ${sample.sample_id}`;
           image.loading = "lazy";
-          content.append(image);
+          const original = node("figure", "project-image-original");
+          original.append(image, node("figcaption", "", "Original image"));
+          content.append(original);
         }
-        content.append(drawMap(`V${baseline.number} · ${baselineMaps.label}`, baselineMaps.maps[index]), drawMap(`V${target.number} · ${targetMaps.label}`, targetMaps.maps[index]));
+        content.append(
+          drawMap(`V${baseline.number} · ${baselineMaps.label}`, (baselineMaps.display_maps || baselineMaps.maps)[index], baselineMaps.method),
+          drawMap(`V${target.number} · ${targetMaps.label}`, (targetMaps.display_maps || targetMaps.maps)[index], targetMaps.method),
+        );
         detail.append(content);
         list.append(detail);
       });
       body.append(list);
+      if (filtered.length > visibleCount) {
+        const more = node("button", "secondary-action", `Show ${Math.min(18, filtered.length - visibleCount)} more images`);
+        more.type = "button";
+        more.addEventListener("click", () => { visibleCount += 18; draw(); });
+        body.append(more);
+      }
     };
-    targetSelect.addEventListener("change", draw);
-    filterSelect.addEventListener("change", draw);
+    targetSelect.addEventListener("change", () => { visibleCount = 18; draw(); });
+    filterSelect.addEventListener("change", () => { visibleCount = 18; draw(); });
     draw();
   }
 
@@ -719,7 +1052,7 @@
     const low = Math.max(0, minimum - padding);
     const high = unit === "%" ? Math.min(100, maximum + padding) : maximum + padding;
     const span = high > low ? high - low : 1;
-    const x = (index) => left + (index * (right - left)) / (versions.length - 1);
+    const x = (index) => versions.length === 1 ? (left + right) / 2 : left + (index * (right - left)) / (versions.length - 1);
     const y = (value) => bottom - ((value - low) / span) * (bottom - top);
     const format = (value) => `${value.toFixed(unit === "%" ? 1 : 3)}${unit}`;
     const wrapper = node("div", "project-line-chart");
@@ -736,7 +1069,7 @@
     svg.append(svgNode("polyline", { points, class: "project-line-path" }));
     versions.forEach((version, index) => {
       const circle = svgNode("circle", { cx: x(index), cy: y(values[index]), r: 6, class: index === versions.length - 1 ? "project-line-point project-line-latest" : "project-line-point" });
-      circle.append(svgNode("title", {}, `V${version.number} ${version.filename}: ${format(values[index])}`));
+      circle.append(svgNode("title", {}, `V${version.number} · ${version.filename} · ${format(values[index])} · uploaded ${new Date(version.created_at).toLocaleString()}`));
       svg.append(circle);
       svg.append(svgNode("text", { x: x(index), y: height - 14, "text-anchor": "middle", class: "project-line-label" }, `V${version.number}`));
     });
@@ -798,25 +1131,77 @@
       newModelFiles = [];
     }
     selected = project;
+    syncMethodChoice();
+    showPage("open");
     auditPanel.open = false;
     auditContent.replaceChildren();
     archivedNote.hidden = !project.archived;
     versionForm.hidden = !!project.archived;
+    uploadPanel.hidden = !!project.archived;
+    uploadPanel.open = false;
     renderFileOrder(newModelFiles, newModelOrder, project.versions.length + 1);
     detail.hidden = false;
     comparison.hidden = true;
     comparison.replaceChildren();
-    context.textContent = `${project.name} · ${project.task} · ${project.sample_count} fixed test samples · ${project.versions.length} saved version${project.versions.length === 1 ? "" : "s"}`;
+    title.textContent = project.name;
+    context.textContent = `${project.task} · ${project.sample_count} fixed test samples · ${project.versions.length} saved version${project.versions.length === 1 ? "" : "s"}`;
+    overviewChart.replaceChildren();
+    overviewChart.append(renderTrendLine(project.versions,
+      project.versions.map((version) => project.task === "regression" ? version.metrics.mae : version.metrics.accuracy * 100),
+      { label: project.task === "regression" ? "MAE" : "Accuracy", unit: project.task === "regression" ? "" : "%", higherIsBetter: project.task === "classification" }));
+    overviewChart.append(node("p", "table-note", "Hover over a point to see the model name, score and upload time."));
+    const versionsButton = node("button", "secondary-action", "Version details →");
+    versionsButton.type = "button";
+    versionsButton.addEventListener("click", () => showPage("versions"));
+    overviewChart.append(versionsButton);
+    previousSummary.replaceChildren();
+    if (project.versions.length > 1) {
+      const previous = project.versions.at(-2), latest = project.versions.at(-1);
+      const regression = project.task === "regression";
+      const before = regression ? previous.metrics.mae : previous.metrics.accuracy * 100;
+      const after = regression ? latest.metrics.mae : latest.metrics.accuracy * 100;
+      const change = after - before;
+      previousSummary.append(node("h3", "", `Latest vs previous saved version · V${previous.number} → V${latest.number}`));
+      for (const [version, value] of [[previous, before], [latest, after]]) {
+        const row = node("div", "project-quick-result-row");
+        row.append(node("span", "", `V${version.number} · ${version.filename}`));
+        const track = node("span", "project-quick-track");
+        const fill = node("span", "project-quick-fill");
+        fill.style.width = `${regression ? Math.min(100, value / Math.max(before, after, .001) * 100) : value}%`;
+        track.append(fill);
+        row.append(track, node("strong", "", regression ? `MAE ${value.toFixed(3)}` : `${value.toFixed(1)}%`));
+        previousSummary.append(row);
+      }
+      previousSummary.append(node("p", regression ? change < 0 ? "project-gain" : change > 0 ? "project-loss" : "table-note" : change > 0 ? "project-gain" : change < 0 ? "project-loss" : "table-note",
+        `${change > 0 ? "+" : ""}${change.toFixed(regression ? 3 : 1)} ${regression ? "MAE (lower is better)" : "percentage points accuracy"}`));
+      previousSummary.hidden = false;
+    } else previousSummary.hidden = true;
     timeline.replaceChildren();
     timeline.dataset.renderId = String((Number(timeline.dataset.renderId) || 0) + 1);
     for (const version of project.versions) {
       const card = node("article", "project-version");
       card.dataset.version = String(version.number);
-      card.append(node("strong", "", `V${version.number} · ${version.filename}`));
+      if (version.number === project.versions.at(-1).number) card.classList.add("project-version-latest");
+      card.append(node("strong", "project-version-number", `V${version.number}`));
+      const cleaned = version.filename.replace(/^model_v\d+_?/i, "").replace(/_from_v\d+(?=\.joblib$)/i, "").replace(/\.joblib$/i, "").replaceAll("_", " ");
+      const name = node("span", "project-version-name", cleaned || version.filename);
+      name.title = version.filename;
+      card.append(name);
+      card.append(node("span", "project-version-uploaded", `Uploaded ${new Date(version.created_at).toLocaleString()}`));
+      if (project.task === "classification" && project.data_kind !== "image") {
+        const method = version.explanation_method;
+        card.append(node("span", "project-version-method", `XAI requested: ${method === "tree_shap" ? "Tree SHAP" : method === "lime" ? "LIME" : "Auto (SHAP + LIME if supported)"}`));
+      }
+      const parent = version.filename.match(/_from_v(\d+)(?=\.joblib$)/i);
+      if (parent) card.append(node("span", "project-version-parent", `From V${Number(parent[1])}`));
+      else if (version.number === 1) card.append(node("span", "project-version-parent", "Starting point"));
       if (version.number === (project.baseline_version || 1)) card.append(node("span", "project-baseline-badge", "Saved baseline"));
       const decisionBadge = node("span", "project-decision-badge"); decisionBadge.hidden = true; card.append(decisionBadge);
-      card.append(node("span", "", new Date(version.created_at).toLocaleString()));
       card.append(node("b", "", metric(version, project.task)));
+      const info = node("details", "project-version-info");
+      info.append(node("summary", "", "Details"),
+        node("span", "project-version-filename", version.filename),
+        node("span", "", new Date(version.created_at).toLocaleString()));
       const noteText = node("p", "project-version-note", version.note || "");
       noteText.hidden = !version.note;
       const noteEditor = node("details", "project-note-editor");
@@ -854,7 +1239,8 @@
         finally { saveNote.disabled = false; }
       });
       noteEditor.append(noteForm);
-      card.append(noteText, noteEditor);
+      info.append(noteText, noteEditor);
+      card.append(info);
       timeline.append(card);
     }
     loadDecisionBadges(project.id);
@@ -1023,8 +1409,8 @@
         summary.append(stability, node("p", "table-note", classification
           ? `Across ${selectedTotal} ${classSelect?.value ? "samples in this class" : "saved samples"}, a repeated change means correctness switched at least twice between consecutive versions.`
           : `Across ${selectedTotal} saved samples, a reversal means absolute error first moved one way and later the other way. Equal-error steps are ignored.`));
-        const evolution = node("section", "project-cohort-evolution");
-        evolution.append(node("h4", "", `How ${classSelect?.value ? `class ${classSelect.value}` : "the same samples"} changed as versions arrived`));
+        const evolution = node("details", "project-cohort-evolution project-subsection");
+        evolution.append(node("summary", "", `Version-by-version results${classSelect?.value ? ` for class ${classSelect.value}` : ""}`));
         evolution.append(node("p", "table-note", classification
           ? `The bars show never-correct and previously-correct-but-now-wrong samples at each saved version. ${classSelect?.value ? "Only the selected actual class is shown." : "All actual classes are shown."}`
           : "The bars show samples whose error was higher than their own best error up to that version. The reference can differ by sample."));
@@ -1076,7 +1462,10 @@
             [item.count, `V${item.best_version}`, `${(item.best_accuracy * 100).toFixed(1)}%`, `${(item.latest_accuracy * 100).toFixed(1)}%`, `${(item.gap_to_best * 100).toFixed(1)} pp`, item.never_correct, item.lost_prior_success].forEach((value) => row.append(node("td", "", String(value))));
             classTable.append(row);
           });
-          const scroll = node("div", "table-scroll"); scroll.append(classTable); summary.append(scroll);
+          const scroll = node("div", "table-scroll"); scroll.append(classTable);
+          const breakdown = node("details", "project-subsection");
+          breakdown.append(node("summary", "", `Class breakdown (${result.classes.length} classes)`), scroll);
+          summary.append(breakdown);
         } else {
           summary.append(node("p", "table-note", `${result.counts.behind_sample_best} of ${result.sample_count} samples have higher absolute error in the latest version than in their own best saved version. Mean per-sample gap: ${result.mean_gap_to_sample_best.toFixed(3)}. This is descriptive and does not compare against one single deployable model.`));
         }
@@ -1129,7 +1518,11 @@
           action.addEventListener("click", () => inspectSample(item.sample_id));
           const cell = node("td"); cell.append(action); row.append(cell); table.append(row);
         });
-        const scroll = node("div", "table-scroll"); scroll.append(table); cases.append(scroll);
+        const scroll = node("div", "table-scroll"); scroll.append(table);
+        const casesPanel = node("details", "project-subsection");
+        casesPanel.append(node("summary", "", `Matching samples (${result.total})`), scroll);
+        casesPanel.open = false;
+        cases.append(casesPanel);
         if (result.offset > 0 || result.has_more) {
           const pages = node("div", "project-sample-pages");
           const previous = node("button", "secondary-action", "Previous 50"); previous.type = "button"; previous.disabled = result.offset === 0;
@@ -1263,12 +1656,10 @@
   function renderHistoryFrontier(container, project, inspectSample) {
     const classification = project.task === "classification";
     const labels = classification
-      ? { newly_solved: "First time correct", newly_broken: "Newly wrong after all earlier versions were correct",
-        latest_correct_mixed: "Correct again", latest_wrong_mixed: "Wrong again",
-        always_correct: "Always correct", never_correct: "Never correct" }
+      ? { latest_correct: "Latest correct", latest_wrong: "Latest wrong" }
       : { new_best: "New personal best", new_worst: "New personal worst", within_history: "Within earlier error range" };
     container.replaceChildren(node("p", "table-note", classification
-      ? "Each sample is compared with every earlier saved version on the same labelled dataset. The categories are mutually exclusive."
+      ? `Latest V${project.versions.length} is checked against the same saved test samples. Filter by whether its prediction is correct; the full earlier history remains available from View history.`
       : "The latest absolute error is compared with the best and worst earlier error for each sample. A tie stays within the earlier range."));
     const filters = node("div", "project-sample-filters");
     const categoryLabel = node("label", "", "Latest outcome");
@@ -1312,35 +1703,40 @@
         if (selected?.id !== project.id || cases.dataset.requestId !== requestId) return;
         summary.replaceChildren();
         const tiles = node("div", "project-frontier-tiles");
+        const displayCounts = classification
+          ? { latest_correct: result.counts.newly_solved + result.counts.latest_correct_mixed + result.counts.always_correct,
+              latest_wrong: result.counts.newly_broken + result.counts.latest_wrong_mixed + result.counts.never_correct }
+          : result.counts;
         for (const [key, label] of Object.entries(labels)) {
-          const tile = node("div", `project-frontier-tile ${key === "newly_solved" || key === "new_best" ? "project-frontier-gain" : key === "newly_broken" || key === "new_worst" ? "project-frontier-loss" : ""}`);
-          tile.append(node("strong", "", String(result.counts[key])), node("span", "", label));
+          const tile = node("div", `project-frontier-tile ${key === "latest_correct" || key === "new_best" ? "project-frontier-gain" : key === "latest_wrong" || key === "new_worst" ? "project-frontier-loss" : ""}`);
+          tile.append(node("strong", "", String(displayCounts[key])), node("span", "", label));
           tiles.append(tile);
         }
         summary.append(tiles);
         if (classification) {
-          const heading = node("h4", "", "Outcomes by actual class");
           const table = node("table", "comparison-table project-frontier-class-table");
           const header = node("tr");
-          ["Actual class", "Samples", "First time correct", "Newly wrong", "Latest correct", "Latest wrong"].forEach((name) => header.append(node("th", "", name)));
+          ["Actual class", "Samples", "Latest correct", "Latest wrong"].forEach((name) => header.append(node("th", "", name)));
           table.append(header);
           for (const item of result.classes) {
             const row = node("tr");
             const latestCorrect = item.newly_solved + item.latest_correct_mixed + item.always_correct;
             const latestWrong = item.samples - latestCorrect;
-            [item.label, item.samples, item.newly_solved, item.newly_broken, latestCorrect, latestWrong]
+            [item.label, item.samples, latestCorrect, latestWrong]
               .forEach((value) => row.append(node("td", "", String(value))));
             table.append(row);
           }
           const scroll = node("div", "table-scroll"); scroll.append(table);
-          summary.append(heading, scroll);
+          const classDetails = node("details", "project-subsection");
+          classDetails.append(node("summary", "", `Outcomes by actual class (${result.classes.length})`), scroll);
+          summary.append(classDetails);
         }
         cases.replaceChildren(node("p", "table-note", `${result.total} matching samples · showing ${result.offset + 1}–${result.offset + result.cases.length} of ${result.sample_count} saved samples.`));
         if (result.total === 0) { cases.replaceChildren(node("p", "table-note", "No samples match these filters.")); return; }
         const table = node("table", "comparison-table project-frontier-case-table");
         const header = node("tr");
         ["Image", "Sample", "Actual", `V${result.latest_version} prediction`, "Outcome",
-          classification ? "Earlier versions correct" : "Earlier best / worst error", "View"].forEach((label) => header.append(node("th", "", label)));
+          ...(classification ? [] : ["Earlier best / worst error"]), "View"].forEach((label) => header.append(node("th", "", label)));
         table.append(header);
         for (const item of result.cases) {
           const row = node("tr");
@@ -1351,22 +1747,25 @@
             image.alt = `Sample ${item.sample_id}`; image.loading = "lazy"; imageCell.append(image);
           } else imageCell.textContent = "—";
           row.append(imageCell, node("td", "", String(item.sample_id)), node("td", "", String(item.actual)),
-            node("td", "", String(item.latest_prediction)), node("td", "", labels[item.category]),
-            node("td", "", classification ? `${item.prior_correct} / ${item.prior_count}`
-              : `${item.prior_best_error.toFixed(3)} / ${item.prior_worst_error.toFixed(3)}; latest ${item.latest_error.toFixed(3)}`));
+            node("td", "", String(item.latest_prediction)), node("td", "", classification
+              ? item.latest_correct ? "Correct" : "Wrong" : labels[item.category]));
+          if (!classification) row.append(node("td", "", `${item.prior_best_error.toFixed(3)} / ${item.prior_worst_error.toFixed(3)}; latest ${item.latest_error.toFixed(3)}`));
           const action = node("td");
           const button = node("button", "secondary-action", "View history"); button.type = "button";
           button.addEventListener("click", () => inspectSample(item.sample_id));
           action.append(button); row.append(action); table.append(row);
         }
-        const scroll = node("div", "table-scroll"); scroll.append(table); cases.append(scroll);
+        const scroll = node("div", "table-scroll"); scroll.append(table);
+        const caseDetails = node("details", "project-subsection");
+        caseDetails.append(node("summary", "", `View matching samples (${result.total})`), scroll);
+        cases.append(caseDetails);
         if (result.offset > 0 || result.has_more) {
           const pages = node("div", "project-sample-pages");
           const previous = node("button", "secondary-action", "Previous 50"); previous.type = "button"; previous.disabled = result.offset === 0;
           previous.addEventListener("click", () => load(Math.max(0, result.offset - result.limit)));
           const next = node("button", "secondary-action", "Next 50"); next.type = "button"; next.disabled = !result.has_more;
           next.addEventListener("click", () => load(result.offset + result.limit));
-          pages.append(previous, next); cases.append(pages);
+          pages.append(previous, next); caseDetails.append(pages);
         }
       } catch (error) {
         if (cases.dataset.requestId === requestId) cases.replaceChildren(node("p", "project-loss", error.message));
@@ -1926,7 +2325,7 @@
       const title = node("strong", "", item.label);
       const range = classification ? `${item.count} samples` : `${item.count} samples · actual ${item.actual_min.toFixed(2)}–${item.actual_max.toFixed(2)}`;
       card.append(title, node("small", "", range));
-      [["Earlier", item.baseline, "project-slice-earlier"], ["Later", item.candidate, "project-slice-later"]].forEach(([label, value, tone]) => {
+      [["Reference", item.baseline, "project-slice-earlier"], ["Candidate", item.candidate, "project-slice-later"]].forEach(([label, value, tone]) => {
         const row = node("div", "project-slice-bar-row");
         const track = node("span", "project-slice-track");
         const fill = node("span", `project-slice-fill ${tone}`);
@@ -2045,14 +2444,28 @@
     const project = report.project;
     const versions = project.versions;
     comparison.replaceChildren();
+    const comparisonWorkspace = node("section", "project-comparison-workspace");
+    const comparisonTabs = node("div", "project-comparison-tabs");
+    const comparisonViews = new Map();
+    const selectComparisonView = (key) => {
+      comparisonViews.forEach((section, name) => {
+        section.hidden = name !== key;
+        if (section.tagName === "DETAILS") section.open = name === key;
+      });
+      [...comparisonTabs.children].forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.view === key)));
+    };
+    for (const [key, label] of [["pair", "Two models"], ["matrix", "All pairs"]]) {
+      const button = node("button", "project-comparison-tab", label);
+      button.type = "button";
+      button.dataset.view = key;
+      button.addEventListener("click", () => selectComparisonView(key));
+      comparisonTabs.append(button);
+    }
+    comparisonWorkspace.append(comparisonTabs);
+    comparison.append(comparisonWorkspace);
     comparison.append(node("h3", "", `${project.name}: V1–V${versions.length} comparison`));
     comparison.append(node("p", "table-note", "All versions were evaluated on this project's same saved labelled samples."));
-    const values = versions.map((version) => project.task === "regression" ? version.metrics.mae : version.metrics.accuracy * 100);
-    comparison.append(renderTrendLine(versions, values, {
-      label: project.task === "regression" ? "MAE" : "Accuracy",
-      unit: project.task === "regression" ? "" : "%",
-      higherIsBetter: project.task === "classification",
-    }));
+    // The overall trend is shown on the project overview.
     const downloadSummary = node("button", "secondary-action project-export-action", "Download timeline summary");
     downloadSummary.type = "button";
     downloadSummary.addEventListener("click", () => downloadTimelineSummary({
@@ -2073,6 +2486,7 @@
     sampleForm.append(sampleInput, sampleSubmit);
     const sampleHistoryBody = node("div", "project-sample-history-body");
     const inspectSample = (sampleId) => {
+      showModule("sample");
       sampleInput.value = sampleId;
       samplePanel.open = true;
       loadSampleHistory(sampleHistoryBody, project.id, sampleId);
@@ -2129,20 +2543,20 @@
       if (reviewsPanel.open) renderSampleReviewWorkspace(reviewsBody, project, inspectSample);
     });
     comparison.append(reviewsPanel);
-    const pairBox = node("div", "project-pair-results");
-    pairBox.append(node("h4", "", `V${report.target_version} versus earlier versions`));
+    const pairBox = node("div", "project-pair-results project-comparison-content");
+    pairBox.append(node("h4", "", "Compare two saved models"));
     const pairDetail = node("div", "project-pair-detail");
     const pairPicker = node("div", "project-pair-picker");
-    const earlierLabel = node("label", "", "Earlier version");
+    const earlierLabel = node("label", "", "Reference model");
     const earlierSelect = node("select", "");
-    const laterLabel = node("label", "", "Later version");
+    const laterLabel = node("label", "", "Candidate model");
     const laterSelect = node("select", "");
-    versions.slice(0, -1).forEach((version) => {
+    versions.forEach((version) => {
       const option = node("option", "", `V${version.number} · ${version.filename}`);
       option.value = String(version.number);
       earlierSelect.append(option);
     });
-    versions.slice(1).forEach((version) => {
+    versions.forEach((version) => {
       const option = node("option", "", `V${version.number} · ${version.filename}`);
       option.value = String(version.number);
       laterSelect.append(option);
@@ -2150,94 +2564,30 @@
     const savedBaseline = () => versions.find((version) => version.number === Number(project.baseline_version)) || versions[0];
     earlierSelect.value = String(savedBaseline().number);
     laterSelect.value = String(versions.at(-1).number);
-    const syncLaterVersion = () => {
-      const earlier = Number(earlierSelect.value);
-      Array.from(laterSelect.options).forEach((option) => { option.disabled = Number(option.value) <= earlier; });
-      if (Number(laterSelect.value) <= earlier) laterSelect.value = String(earlier + 1);
-    };
-    earlierSelect.addEventListener("change", syncLaterVersion);
-    syncLaterVersion();
+    const syncPairSelection = () => { inspectPair.disabled = earlierSelect.value === laterSelect.value; };
+    earlierSelect.addEventListener("change", syncPairSelection);
+    laterSelect.addEventListener("change", syncPairSelection);
     earlierLabel.append(earlierSelect);
     laterLabel.append(laterSelect);
     const inspectPair = node("button", "secondary-action", "Inspect selected pair");
     inspectPair.type = "button";
     const inspectSavedPair = (earlier, later, action) => {
+      selectComparisonView("pair");
+      showModule("comparisons");
       earlierSelect.value = String(earlier);
       laterSelect.value = String(later);
-      syncLaterVersion();
-      return loadPairDetail(pairDetail, project.id, earlier, later, {}, action);
+      syncPairSelection();
+      pairDetail.dataset.activePairView = "evidence";
+      return loadPairDetail(pairDetail, project.id, earlier, later, { view: "evidence" }, action);
     };
     inspectPair.addEventListener("click", () => inspectSavedPair(
       Number(earlierSelect.value), Number(laterSelect.value), inspectPair,
     ));
     pairPicker.append(earlierLabel, laterLabel, inspectPair);
-    const baselineSummary = node("div", "project-baseline-summary");
-    const drawSavedBaselineSummary = () => {
-      const baseline = savedBaseline();
-      const latest = versions.at(-1);
-      const result = report.comparisons.find((item) => item.against_version === baseline.number);
-      baselineSummary.replaceChildren(node("h4", "", `Saved baseline V${baseline.number} → latest V${latest.number}`));
-      if (project.task === "classification") {
-        const change = (latest.metrics.accuracy - baseline.metrics.accuracy) * 100;
-        baselineSummary.append(node("p", "", `Accuracy ${(baseline.metrics.accuracy * 100).toFixed(1)}% → ${(latest.metrics.accuracy * 100).toFixed(1)}% (${change > 0 ? "+" : ""}${change.toFixed(1)} pp). ${result.improved} wrong → correct; ${result.regressed} correct → wrong.`));
-      } else {
-        const change = latest.metrics.mae - baseline.metrics.mae;
-        baselineSummary.append(node("p", "", `MAE ${baseline.metrics.mae.toFixed(3)} → ${latest.metrics.mae.toFixed(3)} (${change > 0 ? "+" : ""}${change.toFixed(3)}; lower is better).`));
-      }
-      const action = node("button", "secondary-action", "Inspect saved baseline and latest");
-      action.type = "button";
-      action.addEventListener("click", () => inspectSavedPair(baseline.number, latest.number, action));
-      baselineSummary.append(action);
-    };
-    drawSavedBaselineSummary();
-    pairBox.append(baselineSummary, node("p", "table-note", "Choose any earlier and later saved versions for a detailed comparison."), pairPicker);
-    const pairChart = node("div", "project-pair-chart");
-    pairChart.append(node("p", "table-note", project.task === "classification"
-      ? `Latest V${report.target_version} versus each earlier version · accuracy change in percentage points; bars show changed sample counts on one shared scale. Holm-adjusted p-values account for these ${report.comparisons.length} paired comparisons.`
-      : `Latest V${report.target_version} versus each earlier version · negative MAE change means the latest model improved; bars use one shared scale.`));
-    const scale = project.task === "classification"
-      ? Math.max(1, ...report.comparisons.flatMap((item) => [item.improved, item.regressed]))
-      : Math.max(1e-12, ...report.comparisons.map((item) => Math.abs(item.mae_change)));
-    const bar = (label, value, displayValue, tone, barScale = scale) => {
-      const line = node("div", "project-pair-bar-line");
-      const track = node("span", "project-pair-bar-track");
-      const fill = node("span", `project-pair-bar-fill ${tone}`);
-      fill.style.width = `${Math.max(0, Math.min(100, value / barScale * 100))}%`;
-      track.setAttribute("aria-hidden", "true");
-      track.append(fill);
-      line.append(node("span", "project-pair-bar-label", label), track, node("strong", "project-pair-bar-value", displayValue));
-      return line;
-    };
-    report.comparisons.forEach((item) => {
-      const row = node("div", "project-pair-row");
-      const version = versions.find((entry) => entry.number === item.against_version);
-      const heading = node("div", "project-pair-row-heading");
-      heading.append(node("strong", "", `V${item.against_version} → V${report.target_version}`));
-      if (version) heading.append(node("span", "project-pair-filename", version.filename));
-      row.append(heading);
-      if (project.task === "classification") {
-        const delta = item.accuracy_change * 100;
-        row.append(node("strong", `project-pair-change ${delta > 0 ? "project-gain" : delta < 0 ? "project-loss" : ""}`, `${delta > 0 ? "+" : ""}${delta.toFixed(1)} pp accuracy`));
-        const bars = node("div", "project-pair-bars");
-        bars.append(bar("Wrong → correct", item.improved, String(item.improved), "project-pair-improved"));
-        bars.append(bar("Correct → wrong", item.regressed, String(item.regressed), "project-pair-regressed"));
-        if (Number.isFinite(item.holm_p)) bars.append(node("span", "project-pair-p", `Holm-adjusted p ${item.holm_p < 0.001 ? "<0.001" : item.holm_p.toFixed(3)}`));
-        row.append(bars);
-      } else {
-        const delta = item.mae_change;
-        row.append(node("strong", `project-pair-change ${delta < 0 ? "project-gain" : delta > 0 ? "project-loss" : ""}`, `${delta > 0 ? "+" : ""}${delta.toFixed(3)} MAE`));
-        const bars = node("div", "project-pair-bars");
-        bars.append(bar(delta < 0 ? "Improved" : delta > 0 ? "Worsened" : "No change", Math.abs(delta), Math.abs(delta).toFixed(3), delta < 0 ? "project-pair-improved" : "project-pair-regressed"));
-        row.append(bars);
-      }
-      const action = node("button", "secondary-action", `Inspect V${item.against_version}`);
-      action.type = "button";
-      action.addEventListener("click", () => inspectSavedPair(item.against_version, report.target_version, action));
-      row.append(action);
-      pairChart.append(row);
-    });
-    pairBox.append(pairChart, pairDetail);
-    comparison.append(pairBox);
+    syncPairSelection();
+    pairBox.append(node("p", "table-note", "Choose any two different saved versions, including adjacent versions. Results follow reference → candidate order."), pairPicker, pairDetail);
+    comparisonViews.set("pair", pairBox);
+    comparisonWorkspace.append(pairBox);
     const decisionsPanel = node("details", "project-baseline-panel project-decision-timeline-panel");
     decisionsPanel.append(node("summary", "", "Review human decisions across saved versions"));
     const decisionTimelineBody = node("div", "project-decision-timeline-body");
@@ -2249,7 +2599,7 @@
       if (event.detail === project.id && decisionsPanel.open) renderDecisionTimeline(decisionTimelineBody, project, inspectSavedPair, pairDetail);
     }, { signal: decisionEvents.signal });
     comparison.append(decisionsPanel);
-    const matrixPanel = node("details", "project-baseline-panel project-matrix-panel");
+    const matrixPanel = node("details", "project-baseline-panel project-matrix-panel project-comparison-content");
     matrixPanel.append(node("summary", "", "Compare every saved model pair in one matrix"));
     const matrixBody = node("div"); matrixPanel.append(matrixBody);
     matrixPanel.addEventListener("toggle", () => {
@@ -2261,7 +2611,8 @@
         });
       }
     });
-    comparison.append(matrixPanel);
+    comparisonViews.set("matrix", matrixPanel);
+    comparisonWorkspace.append(matrixPanel);
     const reviewPanel = project.task === "classification" ? node("details", "project-baseline-panel project-review-panel") : null;
     const reviewBody = node("div", "");
     if (reviewPanel) {
@@ -2269,58 +2620,46 @@
       renderReviewQueue(reviewBody, report.review_queue, project, inspectSample);
       comparison.append(reviewPanel);
     }
-    const stepwise = node("details", "project-baseline-panel project-stepwise-panel");
-    stepwise.append(node("summary", "", `Step-by-step changes between versions (${report.adjacent_changes.length})`));
-    stepwise.append(node("p", "table-note", "Each row compares a saved version with the one uploaded immediately before it. Bars count samples on one shared scale; open a pair to inspect the exact cases."));
-    const stepScale = Math.max(1, ...report.adjacent_changes.flatMap((item) => [item.improved, item.regressed]));
-    const stepChart = node("div", "project-pair-chart");
-    report.adjacent_changes.forEach((item) => {
-      const row = node("div", "project-pair-row");
-      const version = versions[item.target_version - 1];
-      const heading = node("div", "project-pair-row-heading");
-      heading.append(node("strong", "", `V${item.against_version} → V${item.target_version}`));
-      heading.append(node("span", "project-pair-filename", version.filename));
-      row.append(heading);
-      const delta = project.task === "classification" ? item.accuracy_change * 100 : item.mae_change;
-      const improved = project.task === "classification" ? delta > 0 : delta < 0;
-      const worsened = project.task === "classification" ? delta < 0 : delta > 0;
-      row.append(node("strong", `project-pair-change ${improved ? "project-gain" : worsened ? "project-loss" : ""}`,
-        `${delta > 0 ? "+" : ""}${delta.toFixed(project.task === "classification" ? 1 : 3)} ${project.task === "classification" ? "pp accuracy" : "MAE"}`));
-      const bars = node("div", "project-pair-bars");
-      bars.append(bar(project.task === "classification" ? "Wrong → correct" : "Error reduced", item.improved, String(item.improved), "project-pair-improved", stepScale));
-      bars.append(bar(project.task === "classification" ? "Correct → wrong" : "Error increased", item.regressed, String(item.regressed), "project-pair-regressed", stepScale));
-      row.append(bars);
-      const action = node("button", "secondary-action", `Inspect V${item.against_version} → V${item.target_version}`);
-      action.type = "button";
-      action.addEventListener("click", async () => {
-        await inspectSavedPair(item.against_version, item.target_version, action);
-        pairDetail.scrollIntoView({ behavior: "smooth", block: "start" });
-      });
-      row.append(action);
-      stepChart.append(row);
-    });
-    stepwise.append(stepChart);
-    comparison.append(stepwise);
-    const explanations = node("details", "project-baseline-panel");
+    // Adjacent versions are available directly in the two-model selector.
+    selectComparisonView("pair");
+    const explanations = node("details", "project-baseline-panel project-explanations-panel");
     explanations.append(node("summary", "", "How did feature explanations change across versions?"));
+    const explanationReference = node("label", "project-class-picker project-explanation-reference", "Reference model");
+    const explanationReferenceSelect = node("select", "");
+    versions.slice(0, -1).forEach((version) => {
+      const option = node("option", "", `V${version.number} · ${version.filename}`);
+      option.value = String(version.number);
+      explanationReferenceSelect.append(option);
+    });
+    explanationReferenceSelect.value = String(project.baseline_version || 1);
+    explanationReference.append(explanationReferenceSelect);
+    const explanationReferenceStatus = node("p", "table-note", `Saved reference: V${explanationReferenceSelect.value}. Changing it also updates this project's baseline.`);
+    explanationReferenceStatus.setAttribute("role", "status");
     const explanationBody = node("div", "");
     const explanationButton = node("button", "secondary-action", "Calculate and save explanation history");
     explanationButton.type = "button";
-    explanationButton.addEventListener("click", async () => {
+    let explanationLoaded = false;
+    const loadExplanationHistory = async () => {
       explanationButton.disabled = true;
-      explanationBody.replaceChildren(node("p", "table-note", "Calculating explanations for saved models. This can take a minute…"));
+      explanationBody.replaceChildren(node("p", "table-note", "Loading explanation history for the selected reference…"));
       try {
         const result = await request(`/api/projects/${project.id}/explanations`);
+        explanationBody.replaceChildren();
         renderExplanationTimeline(explanationBody, result);
+        explanationLoaded = true;
         explanationButton.remove();
       } catch (error) {
         explanationBody.replaceChildren(node("p", "project-loss", `Could not calculate explanations: ${error.message}`));
+        explanationLoaded = false;
+        explanationBody.append(explanationButton);
         explanationButton.disabled = false;
       }
-    });
-    explanations.append(node("p", "table-note", "Tabular projects compare feature rankings. Image classification projects compare a fixed eight-sample map audit across saved versions. Results are saved with this project and included in its backup; incompatible methods are marked unavailable."), explanationButton, explanationBody);
+    };
+    explanationButton.addEventListener("click", loadExplanationHistory);
+    explanations.append(node("p", "table-note", "Tabular projects compare feature rankings. Image classification projects compare up to 48 fixed sample maps across saved versions. Results are saved with this project and included in its backup; incompatible methods are marked unavailable."),
+      explanationReference, explanationReferenceStatus, explanationButton, explanationBody);
     comparison.append(explanations);
-    const baselinePanel = node("details", "project-baseline-panel");
+    const baselinePanel = node("details", "project-baseline-panel project-baseline-versions-panel");
     baselinePanel.append(node("summary", "", "Compare later versions with one baseline"));
     const baselinePicker = node("label", "project-class-picker", "Baseline version");
     const baselineSelect = node("select", "");
@@ -2332,6 +2671,10 @@
     baselineSelect.value = String(project.baseline_version || 1);
     baselinePicker.append(baselineSelect);
     baselinePanel.append(baselinePicker);
+    explanationReferenceSelect.addEventListener("change", () => {
+      baselineSelect.value = explanationReferenceSelect.value;
+      baselineSelect.dispatchEvent(new Event("change"));
+    });
     const baselineMessage = node("p", "table-note", `Saved baseline: V${baselineSelect.value}. Changing the selection saves it for this project.`);
     baselineMessage.setAttribute("role", "status");
     baselinePanel.append(baselineMessage);
@@ -2408,12 +2751,16 @@
     baselineSelect.addEventListener("change", async () => {
       const previous = String(project.baseline_version || 1);
       baselineSelect.disabled = true;
+      explanationReferenceSelect.disabled = true;
       baselineMessage.textContent = "Saving baseline…";
+      explanationReferenceStatus.textContent = "Saving reference…";
       try {
         const form = new FormData();
         form.append("version", baselineSelect.value);
         const updated = await request(`/api/projects/${project.id}/baseline`, { method: "POST", body: form });
         project.baseline_version = updated.baseline_version;
+        explanationReferenceSelect.value = String(updated.baseline_version);
+        explanationReferenceStatus.textContent = `Saved reference: V${updated.baseline_version}. This is also the project's baseline.`;
         if (selected?.id === project.id) {
           selected.baseline_version = updated.baseline_version;
           timeline.querySelectorAll(".project-version").forEach((card, index) => {
@@ -2424,11 +2771,12 @@
         baselineMessage.textContent = `Saved baseline: V${updated.baseline_version}. New versions will continue to use this reference.`;
         earlierSelect.value = String(updated.baseline_version);
         laterSelect.value = String(versions.at(-1).number);
-        syncLaterVersion();
+        syncPairSelection();
         pairDetail.dataset.requestId = String((Number(pairDetail.dataset.requestId) || 0) + 1);
         pairDetail.replaceChildren();
         drawSavedBaselineSummary();
         drawBaseline();
+        if (explanationLoaded) await loadExplanationHistory();
         const openCheck = comparison.querySelector(".project-candidate-check[open] .project-candidate-body");
         if (openCheck) renderCandidateCheck(openCheck, project, inspectSample);
         if (reviewPanel) {
@@ -2441,8 +2789,13 @@
         }
       } catch (error) {
         baselineSelect.value = previous;
+        explanationReferenceSelect.value = previous;
         baselineMessage.textContent = `Could not save baseline: ${error.message}`;
-      } finally { baselineSelect.disabled = false; }
+        explanationReferenceStatus.textContent = `Could not save reference: ${error.message}`;
+      } finally {
+        baselineSelect.disabled = false;
+        explanationReferenceSelect.disabled = false;
+      }
     });
     drawBaseline();
     baselinePanel.append(baselineResults);
@@ -2483,7 +2836,7 @@
       scroll.append(table);
       classBox.append(scroll);
       comparison.append(classBox);
-      const failures = node("details", "project-baseline-panel");
+      const failures = node("details", "project-baseline-panel project-persistent-failures");
       failures.append(node("summary", "", `Samples wrong in every saved version: ${report.persistent_failure_total ?? 0}`));
       failures.append(node("p", "table-note", "These same labelled samples were misclassified by every saved model. The table shows up to 30 examples in dataset order; predictions may differ between versions."));
       if (report.persistent_failures?.length) {
@@ -2568,11 +2921,32 @@
     scroll.append(table);
     sampleBox.append(scroll);
     comparison.append(sampleBox);
+    const sampleOverview = node("section", "project-sample-overview");
+    sampleOverview.append(node("p", "table-note", `Explore the same saved samples across V1–V${versions.length}. Open a section to see its details.`));
+    for (const [selector, label] of [
+      [".project-cohort-panel", "Changes across versions"],
+      [".project-frontier-panel", `Latest V${versions.length} outcomes`],
+      [".project-consensus-panel", "Model disagreements"],
+      [".project-samples", "Changed predictions"],
+      [".project-persistent-failures", "Samples every version missed"],
+    ]) {
+      const existing = comparison.querySelector(selector);
+      if (!existing) continue;
+      if (existing.tagName === "DETAILS") {
+        existing.querySelector(":scope > summary").textContent = label;
+        sampleOverview.append(existing);
+      } else {
+        const panel = node("details", "project-baseline-panel");
+        panel.append(node("summary", "", label), existing);
+        sampleOverview.append(panel);
+      }
+    }
+    comparison.append(sampleOverview);
     comparison.hidden = false;
-    comparison.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   async function loadPairDetail(container, projectId, against, target, filters, action) {
+    filters = { ...filters, view: container.dataset.activePairView || filters.view || "evidence" };
     if (action) action.disabled = true;
     const requestId = String((Number(container.dataset.requestId) || 0) + 1);
     container.dataset.requestId = requestId;
@@ -2597,15 +2971,35 @@
     container.append(node("p", "table-note", report.task === "classification"
       ? `${summary.improved} wrong → correct · ${summary.regressed} correct → wrong · ${(summary.prediction_agreement * 100).toFixed(1)}% prediction agreement`
       : `${summary.improved} samples improved · ${summary.regressed} samples worsened`));
-    if (report.paired_evidence) container.append(renderPairedEvidence(report.paired_evidence, report.task === "classification"));
-    if (report.slices?.length) container.append(renderSliceDiagnostics(report.slices, report.task === "classification",
+    const tabs = node("div", "project-pair-detail-tabs");
+    const sections = new Map();
+    for (const [key, label] of [["evidence", "Summary"], ["classes", report.task === "classification" ? "Classes" : "Target ranges"], ["samples", "Changed samples"]]) {
+      const button = node("button", "project-pair-detail-tab", label);
+      button.type = "button";
+      button.dataset.view = key;
+      button.addEventListener("click", () => showView(key));
+      tabs.append(button);
+      const section = node("section", "project-pair-detail-section");
+      sections.set(key, section);
+    }
+    const showView = (key) => {
+      container.dataset.activePairView = key;
+      sections.forEach((section, name) => { section.hidden = name !== key; });
+      [...tabs.children].forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.view === key)));
+    };
+    container.append(tabs, ...sections.values());
+    const evidenceSection = sections.get("evidence");
+    const classSection = sections.get("classes");
+    const sampleSection = sections.get("samples");
+    if (report.paired_evidence) evidenceSection.append(renderPairedEvidence(report.paired_evidence, report.task === "classification"));
+    if (report.slices?.length) classSection.append(renderSliceDiagnostics(report.slices, report.task === "classification",
       (id) => loadPairDetail(container, projectId, against, target, {
         ...filters, ...(report.task === "classification" ? { classLabel: id } : { targetSlice: id }), offset: 0,
       }), report.task === "classification" ? filters.classLabel : filters.targetSlice));
     if (report.class_changes.length) {
       const classTable = node("table", "comparison-table");
       const header = node("tr");
-      ["Class", "Samples", "Earlier accuracy", "New accuracy", "Change"].forEach((label) => header.append(node("th", "", label)));
+      ["Class", "Samples", "Reference accuracy", "Candidate accuracy", "Change"].forEach((label) => header.append(node("th", "", label)));
       classTable.append(header);
       report.class_changes.forEach((item) => {
         const row = node("tr");
@@ -2618,9 +3012,10 @@
       });
       const scroll = node("div", "table-scroll");
       scroll.append(classTable);
-      container.append(scroll);
+      classSection.append(scroll);
     }
-    container.append(node("h5", "", "Changed samples"));
+    if (!classSection.children.length) classSection.append(node("p", "table-note", "No class or target-range breakdown is available for this pair."));
+    sampleSection.append(node("h5", "", "Changed samples"));
     const controls = node("div", "project-sample-filters");
     const statusLabel = node("label", "", report.task === "classification" ? "Transition" : "Outcome");
     const statusSelect = node("select", "");
@@ -2659,10 +3054,10 @@
       rangeLabel.append(rangeSelect);
       controls.append(rangeLabel);
     }
-    container.append(controls);
+    sampleSection.append(controls);
     const first = report.sample_change_total ? report.sample_offset + 1 : 0;
     const last = report.sample_offset + report.sample_changes.length;
-    container.append(node("p", "table-note", `Showing ${first}–${last} of ${report.sample_change_total} matching changed samples (${report.unfiltered_sample_change_total} total).`));
+    sampleSection.append(node("p", "table-note", `Showing ${first}–${last} of ${report.sample_change_total} matching changed samples (${report.unfiltered_sample_change_total} total).`));
     const sampleTable = node("table", "comparison-table");
     const header = node("tr");
     (report.task === "classification"
@@ -2697,7 +3092,7 @@
     });
     const scroll = node("div", "table-scroll");
     scroll.append(sampleTable);
-    container.append(scroll);
+    sampleSection.append(scroll);
     if (report.sample_offset > 0 || report.has_more_samples) {
       const pages = node("div", "project-sample-pages");
       const previous = node("button", "secondary-action", "Previous 100");
@@ -2709,14 +3104,15 @@
       next.disabled = !report.has_more_samples;
       next.addEventListener("click", () => loadPairDetail(container, projectId, against, target, { ...filters, offset: report.sample_offset + report.sample_limit }));
       pages.append(previous, next);
-      container.append(pages);
+      sampleSection.append(pages);
     }
+    showView(filters.view || "evidence");
     container.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   picker.addEventListener("change", async () => {
     message.textContent = "";
-    if (!picker.value) { selected = null; detail.hidden = true; return; }
+    if (!picker.value) { selected = null; detail.hidden = true; showPage("search"); return; }
     try { renderProject(await request(`/api/projects/${picker.value}`)); }
     catch (error) { message.textContent = error.message; }
   });
@@ -2802,6 +3198,8 @@
       const project = await request("/api/projects", { method: "POST", body: formData });
       await refresh(project.id);
       createForm.reset();
+      createManifestIsImage = false;
+      syncMethodChoice();
       historicalFiles = [];
       renderFileOrder(historicalFiles, historyOrder, 2);
       document.querySelector("#create-project-panel").open = false;
@@ -2823,21 +3221,57 @@
       renderProject(project);
       versionForm.reset();
       newModelFiles = [];
+      uploadPanel.open = false;
       renderFileOrder(newModelFiles, newModelOrder, project.versions.length + 1);
       await refresh(project.id);
       message.textContent = `Saved through V${project.versions.length}. Click “Compare saved versions” to compare the latest with all earlier versions.`;
     } catch (error) { message.textContent = error.message; }
     finally { button.disabled = false; }
   });
-  compareButton.addEventListener("click", async () => {
+  async function loadComparison(against, target, moduleKey = "comparisons") {
     if (!selected) return;
+    if (against && target && against === target) { message.textContent = "Choose two different saved versions."; return; }
+    modulePage.dataset.backTo = activePage === "categories" ? "categories" : "results";
+    modulePage.querySelector(".project-page-back").textContent = modulePage.dataset.backTo === "categories" ? "← Result categories" : "← Results";
     compareButton.disabled = true;
     message.textContent = "Comparing saved versions…";
     try {
       renderComparison(await request(`/api/projects/${selected.id}/compare`));
+      if (against && target && against !== target) {
+        const pairControls = comparison.querySelectorAll(".project-pair-picker select");
+        const inspect = comparison.querySelector(".project-pair-picker button");
+        if (pairControls.length === 2 && inspect) {
+          pairControls[0].value = String(against);
+          pairControls[1].value = String(target);
+          inspect.click();
+        }
+      }
+      showModule(moduleKey);
       message.textContent = "Comparison ready.";
     } catch (error) { message.textContent = error.message; }
     finally { compareButton.disabled = false; }
+  }
+  // Browser-native file controls use the operating system language. Keep the real
+  // input for keyboard access and FormData, and draw its visible copy in English.
+  const fileUpdates = new Map();
+  document.querySelectorAll('#upload-view input[type="file"]').forEach((input) => {
+    const control = node("span", "project-file-control");
+    input.before(control);
+    control.append(input);
+    const action = node("span", "project-file-action", input.multiple ? "Choose files" : "Choose file");
+    const status = node("span", "project-file-selection");
+    control.append(action, status);
+    const update = () => {
+      status.textContent = input.files.length === 1 ? input.files[0].name
+        : input.files.length > 1 ? `${input.files.length} files selected` : "No file selected";
+    };
+    fileUpdates.set(input.id, update);
+    input.addEventListener("change", update);
+    input.form?.addEventListener("reset", () => requestAnimationFrame(update));
+    update();
+  });
+  document.querySelectorAll("[data-clear-upload]").forEach((button) => {
+    button.addEventListener("click", () => requestAnimationFrame(() => fileUpdates.get(button.dataset.clearUpload)?.()));
   });
   refresh().catch(() => { message.textContent = "Start the local dashboard server to use saved projects."; });
 })();

@@ -1,0 +1,11 @@
+services:
+  dashboard:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - projects:/app/artifacts/projects
+    restart: unless-stopped
+
+volumes:
+  projects:

@@ -1,75 +1,54 @@
-# Run the interactive upload dashboard
+# Deploy the interactive dashboard
 
-This guide is for a supervisor who wants to run the **working upload website** on their own computer. The public GitHub Pages demo displays a precomputed report; it cannot run new model uploads because GitHub Pages does not run the Python comparison service.
+The Python service powers project creation, version uploads, comparisons and saved reviews. GitHub Pages can display a static report, but cannot run this interactive backend.
 
-## 1. Install and start
+## Run with Docker Compose
 
-Requirements: Python 3.11 or 3.13, Git, and enough disk space to install the Python dependencies. Run these commands in a terminal:
+From a clone of this repository, run:
+
+```bash
+docker compose up --build -d
+```
+
+Open <http://127.0.0.1:8000/>. The first build downloads the Python dependencies and CPU PyTorch, so it may take several minutes. On first startup the service imports three bundled, trusted example projects. Saved projects live in the named `projects` volume and survive container restarts and image rebuilds. Running the import again skips existing projects with the same example name.
+
+```bash
+docker compose logs -f dashboard
+docker compose down
+```
+
+The Compose port is bound to `127.0.0.1` on the host. To use it from another computer, put the service behind an authenticated reverse proxy or use an SSH tunnel. **Do not expose the current upload endpoint directly to the public internet:** `.joblib` deserialization can execute code, and this prototype does not isolate or authenticate uploaders. The image is deployable for a trusted user or trusted network; accepting arbitrary public uploads requires a separate security design.
+
+## Run without Docker
+
+Python 3.11 or 3.13 is recommended. On macOS or Linux:
 
 ```bash
 git clone https://github.com/laceywang05-ctrl/version-aware-xai-regression-testing.git
 cd version-aware-xai-regression-testing
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -e .
+python -m pip install -e '.[neural]'
+python scripts/load_example_projects.py
 MPLCONFIGDIR=/tmp/xai-matplotlib-cache python -m xai_regression serve
 ```
 
-On Windows, activate with `.venv\Scripts\activate` instead of `source .venv/bin/activate`. Then open **http://127.0.0.1:8000/** in a browser and choose **Compare uploaded models**. Leave the terminal running while using the site; press `Ctrl+C` to stop it. If port 8000 is occupied, add `--port 8001` to the final command and open `http://127.0.0.1:8001/`.
+Open <http://127.0.0.1:8000/>. On Windows, activate with `.venv\Scripts\activate`. If port 8000 is occupied, add `--port 8001` and open `http://127.0.0.1:8001/`. Do not open `dashboard/index.html` with `file://`; it needs the Python API. The example importer stores projects under `artifacts/projects` by default, so keep that directory when updating the code.
 
-Do not open `dashboard/index.html` using a `file://` URL: the upload API requires the Python server. The service listens on the computer's loopback address by default, so this procedure makes it available to the person running it, not to the public internet.
+## Included project groups
 
-## 2. Generate example uploads
+| Group | Project | Versions | Shared evaluation data | What to inspect |
+| --- | --- | ---: | --- | --- |
+| Image classification | MNIST CNN evolution | 9 | 10,000 official test digits | Accuracy timeline, class changes, Grad-CAM maps |
+| Tabular classification | Breast cancer tree evolution | 9 | 171 fixed held-out samples | Accuracy and class errors, Tree SHAP and LIME |
+| Regression | Friedman regression tree evolution | 9 | 300 fixed held-out samples | MAE timeline, target-range errors, feature rankings |
 
-The repository does not store trained `.joblib` examples because generated artifacts are ignored by Git. These two commands build small, ready-to-upload bundles locally without downloading an external dataset:
+The files are under [`examples/projects/`](../examples/projects/README.md), separated by task. Each bundle contains `samples.csv`, `manifest.json`, `TIMELINE_GUIDE.json`, and numbered `.joblib` models. The MNIST bundle also includes `images.zip`. The MNIST versions were each trained for 20 epochs and selected using validation data; they are a staged design study, not nine historical releases. The tree examples extend one ensemble by increasing its number of boosting stages. All versions in a project are evaluated against the same labelled rows.
 
-```bash
-python -m xai_regression image-demo
-python -m xai_regression regression-demo
-```
+You can import only one group with `python scripts/load_example_projects.py --name 'MNIST CNN evolution'`. Use `--projects-dir /path/to/store` to import into a different project store. Running the command again skips a project with the same name.
 
-### Example A: handwritten-digit classification
+## Upload your own versions
 
-Select **Classification** in the upload form. Choose these files from `artifacts/demo_image_upload/`:
+Create a project with a labelled CSV, matching manifest and at least one trusted `.joblib` model. The model must accept the exact feature columns and order in the manifest and implement `predict()`. Append later versions to the same project; comparison uses its saved fixed dataset. Classification confidence requires `predict_proba()`. Image projects also need `images.zip` when the manifest has an `image_column`. See [dashboard/README.md](../dashboard/README.md) for detailed file limits and supported explanation methods.
 
-| Upload field | File |
-| --- | --- |
-| Model file 1 | `model_v1.joblib` |
-| Model file 2 | `model_v2.joblib` |
-| Labelled dataset | `samples.csv` |
-| Manifest | `manifest.json` |
-| Sample images ZIP | `images.zip` |
-
-Confirm that the generated model files are trusted. Select `model_v1.joblib` as **Baseline (V1)** and `model_v2.joblib` as **Candidate (V2)**, then click **Run local comparison**. Open the result cards to inspect overall metrics, correctness transitions, class errors, explanation maps, and individual images.
-
-### Example B: numeric regression
-
-Select **Regression**. Choose these files from `artifacts/demo_regression_upload/`:
-
-| Upload field | File |
-| --- | --- |
-| Model file 1 | `linear_regression.joblib` |
-| Model file 2 | `gradient_boosting.joblib` |
-| Labelled dataset | `samples.csv` |
-| Manifest | `manifest.json` |
-
-Select different baseline and candidate models if desired. The regression result shows MAE, RMSE, R² and sample-level absolute-error changes. There are no class transitions for a numeric target.
-
-## 3. Use your own models
-
-Upload two to five **already trained, trusted** `.joblib` models, one labelled CSV, and a manifest describing the target column and the exact feature-column order used during training. The dashboard can build a basic manifest from CSV column choices. Models must accept the same feature layout and expose `predict()`; classification confidence requires `predict_proba()`. Optional images require matching filenames and an image ZIP. Upload size and computation are bounded; see [dashboard/README.md](../dashboard/README.md) for current limits and supported explanation methods.
-
-**Safety:** Loading `.joblib` can execute Python code. Do not upload files from unknown sources to this local prototype or expose this server directly as a public upload service. Public arbitrary-user uploads require a separately secured and isolated backend.
-
-## 4. Troubleshooting
-
-| Symptom | Action |
-| --- | --- |
-| `python: command not found` | Activate `.venv`, or use `.venv/bin/python` on macOS/Linux. |
-| `Address already in use` | Reuse the existing server tab, stop the old server, or start with `--port 8001`. |
-| `Failed to fetch` | Use the `http://127.0.0.1:8000/` address and make sure the terminal server is still running. |
-| `No module named ...` | In the activated virtual environment, rerun `python -m pip install -e .`. |
-| Model validation error | Check that both models use the same feature columns, preprocessing, and ordered manifest features as the CSV. |
-
-The public read-only example is available at https://laceywang05-ctrl.github.io/version-aware-xai-regression-testing/demo/ .
+To preserve an installation, back up its `projects` volume or export individual project backups from the UI. A fresh clone contains the example source files, not anyone's private uploaded projects or review notes.

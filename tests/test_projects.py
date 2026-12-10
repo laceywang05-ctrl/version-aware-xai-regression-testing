@@ -12,7 +12,7 @@ import pandas as pd
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
-from xai_regression.projects import ProjectStore, _compare_explanation_rankings, _holm_p_values, _paired_evidence, _regression_permutation_summary, _review_rows, _slice_diagnostics, _small_image_map, _target_slice_groups
+from xai_regression.projects import ProjectStore, _compare_explanation_rankings, _display_image_map, _holm_p_values, _paired_evidence, _regression_permutation_summary, _review_rows, _slice_diagnostics, _small_image_map, _target_slice_groups
 from xai_regression.server import _handler_class
 
 
@@ -231,6 +231,44 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertIsNone(reopened.get_project(project_id)["archived_at"])
         reopened.add_version(project_id, ("v3.joblib", model_bytes(tree)))
         self.assertEqual(len(reopened.get_project(project_id)["versions"]), 3)
+
+    def test_deleted_project_is_hidden_and_can_be_restored_with_all_files(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        project = self.store.create_project(name="Recoverable", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        project_id = project["id"]
+        original_files = {path.name for path in (self.root / project_id).iterdir()}
+        self.store.delete_project(project_id)
+        self.assertFalse(any(item["id"] == project_id for item in self.store.list_projects()))
+        self.assertEqual(self.store.list_deleted_projects()[0]["id"], project_id)
+        self.assertEqual({path.name for path in (self.root / ".trash" / project_id).iterdir()}, original_files)
+        with self.assertRaisesRegex(ValueError, "Project not found"):
+            self.store.get_project(project_id)
+        restored = self.store.restore_deleted_project(project_id)
+        self.assertEqual(restored["id"], project_id)
+        self.assertEqual({path.name for path in (self.root / project_id).iterdir()}, original_files)
+        self.assertFalse(self.store.list_deleted_projects())
+
+    def test_delete_and_restore_routes_keep_saved_evidence(self):
+        dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        project = self.store.create_project(name="Routes", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("v1.joblib", model_bytes(dummy)))
+        handler_type = _handler_class(self.root / "unused.json", [], None, None, self.store)
+        for operation, field, value in [("delete", "confirm", "delete"), ("restore", "restore", "true")]:
+            boundary = "delete-test"
+            payload = (f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"\r\n\r\n'
+                       f'{value}\r\n--{boundary}--\r\n').encode()
+            route = handler_type.__new__(handler_type)
+            route.path = f"/api/projects/{project['id']}/{operation}"
+            route.headers = {"Content-Type": f"multipart/form-data; boundary={boundary}", "Content-Length": str(len(payload))}
+            route.rfile = BytesIO(payload)
+            route.wfile = BytesIO()
+            route.send_response = MagicMock()
+            route.send_header = MagicMock()
+            route.end_headers = MagicMock()
+            route.do_POST()
+            route.send_response.assert_called_once_with(200)
+        self.assertEqual(self.store.get_project(project["id"])["name"], "Routes")
 
     def test_project_lifecycle_routes(self):
         dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
@@ -958,6 +996,11 @@ class ProjectStoreTests(unittest.TestCase):
         handler.send_response.assert_called_once_with(200)
         frontier = json.loads(handler.wfile.getvalue())
         self.assertEqual((frontier["total"], len(frontier["cases"])), (4, 2))
+        latest_correct = self.store.history_frontier(project["id"], category="latest_correct")
+        latest_wrong = self.store.history_frontier(project["id"], category="latest_wrong")
+        self.assertEqual(latest_correct["total"] + latest_wrong["total"], frontier["sample_count"])
+        self.assertTrue(all(item["latest_correct"] for item in latest_correct["cases"]))
+        self.assertTrue(all(not item["latest_correct"] for item in latest_wrong["cases"]))
         handler.path = f"/api/projects/{project['id']}/frontier.csv?category=newly_solved&class=1"
         handler.wfile = BytesIO()
         handler.send_response.reset_mock()
@@ -1085,6 +1128,25 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(updated["baseline_version"], 2)
         self.assertEqual(updated["comparisons"]["lime"][0]["accuracy_change"], -0.5)
 
+    def test_upload_can_select_one_tabular_explanation_method_per_version(self):
+        tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        item = ("tree.joblib", model_bytes(tree))
+        project = self.store.create_project(
+            name="Selected methods", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=item, explanation_method="tree_shap",
+        )
+        self.store.add_versions(project["id"], [item], explanation_method="lime")
+        result = self.store.explanation_timeline(project["id"])
+        first, second = result["project"]["versions"]
+        self.assertEqual(first["explanation_method"], "tree_shap")
+        self.assertEqual(second["explanation_method"], "lime")
+        self.assertEqual(set(first["explanations"]), {"tree_shap"})
+        self.assertEqual(set(second["explanations"]), {"lime"})
+        self.assertFalse(result["comparisons"]["tree_shap"][1]["available"])
+        self.assertFalse(result["comparisons"]["lime"][1]["available"])
+        with self.assertRaisesRegex(ValueError, "Tree SHAP"):
+            self.store.add_versions(project["id"], [item], explanation_method="unknown")
+
     def test_explanation_similarity_handles_reversed_and_tied_rankings(self):
         def summary(values):
             return {"available": True, "features": [
@@ -1180,6 +1242,8 @@ class ProjectStoreTests(unittest.TestCase):
         with patch("xai_regression.projects._model_explanations", return_value=explanation):
             result = self.store.explanation_timeline(project["id"])
         self.assertEqual(result["comparisons"][1]["same_prediction"], 4)
+        self.assertEqual(result["comparisons"][1]["full_prediction_agreement"], 4)
+        self.assertEqual(result["comparisons"][1]["full_prediction_count"], 8)
         self.assertEqual(result["comparisons"][1]["comparable"], 4)
         self.assertEqual(result["comparisons"][1]["similarities"][4:], [None] * 4)
 
@@ -1187,6 +1251,9 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(_small_image_map([[1.0, 2.0], [3.0, 4.0]]), [[1.0, 2.0], [3.0, 4.0]])
         self.assertEqual(len(_small_image_map([[1.0] * 28 for _ in range(28)])), 8)
         self.assertIsNone(_small_image_map([[float("nan")]]))
+        self.assertEqual(len(_display_image_map([[1.0] * 32 for _ in range(32)])), 32)
+        self.assertEqual(len(_display_image_map([[1.0] * 64 for _ in range(64)])), 32)
+        self.assertIsNone(_display_image_map([[float("nan")]]))
 
     def test_backup_rejects_changed_model_without_creating_project(self):
         baseline = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
@@ -1254,7 +1321,11 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(result["class_changes"][1]["change"], 1.0)
         self.assertEqual(result["sample_change_total"], 4)
         self.assertEqual(result["sample_changes"][0]["transition"], "wrong_to_correct")
-        with self.assertRaisesRegex(ValueError, "earlier version"):
+        reverse = self.store.compare_pair(project["id"], 2, target=1)
+        self.assertEqual(reverse["summary"]["improved"], 0)
+        self.assertEqual(reverse["summary"]["regressed"], 4)
+        self.assertEqual(reverse["sample_changes"][0]["transition"], "correct_to_wrong")
+        with self.assertRaisesRegex(ValueError, "different saved versions"):
             self.store.compare_pair(project["id"], 2)
 
     def test_pair_detail_can_inspect_two_historical_versions(self):

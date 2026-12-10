@@ -1,0 +1,11 @@
+.git
+.venv
+artifacts
+data
+models
+__pycache__
+*.pyc
+*.npz
+*.egg-info
+.pytest_cache
+.mypy_cache

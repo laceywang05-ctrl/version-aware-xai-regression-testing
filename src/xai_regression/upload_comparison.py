@@ -796,10 +796,10 @@ def _explanation_similarity(
         return None
     left_norm = float(np.linalg.norm(left))
     right_norm = float(np.linalg.norm(right))
-    if left_norm == 0 and right_norm == 0:
-        return 1.0
     if left_norm == 0 or right_norm == 0:
-        return 0.0
+        # Cosine is undefined for a zero attribution vector. Treat a blank
+        # Grad-CAM as unavailable rather than an unrelated explanation.
+        return None
     return float(np.clip(np.dot(left, right) / (left_norm * right_norm), -1.0, 1.0))
 
 
