@@ -31,6 +31,7 @@ def load_saved_projects(projects_dir: Path) -> list[dict]:
     results = []
     for entry in catalog:
         source_id = entry["source_id"]
+        print(f"Checking bundled project: {entry['name']} ({source_id})", flush=True)
         if source_id in seeded:
             results.append({"name": entry["name"], "status": "previously seeded"})
             continue
@@ -47,7 +48,10 @@ def load_saved_projects(projects_dir: Path) -> list[dict]:
             seeded[source_id] = "already present"
             status = "already present"
         else:
-            imported = store.import_project(payload)
+            try:
+                imported = store.import_project(payload)
+            except ValueError as error:
+                raise ValueError(f"Could not import {entry['name']} ({source_id}): {error}") from error
             existing.add(signature)
             seeded[source_id] = imported["id"]
             status = "imported"
