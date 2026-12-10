@@ -134,6 +134,49 @@ class ProjectStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "prediction SHA-256"):
             self.store.import_project(output.getvalue())
 
+    def test_cross_project_audit_isolates_damage_and_checks_human_records(self):
+        model = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
+        make_project = lambda name: self.store.create_project(name=name, task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("baseline.joblib", model_bytes(model)))
+        healthy = make_project("Healthy")
+        reviewed = make_project("Reviewed")
+        self.store.set_sample_review(reviewed["id"], "case-0", "needs_review", "Inspect this case")
+        damaged = make_project("Damaged")
+        (self.root / damaged["id"] / "review_notes.json").write_text('{"case-0": {"status": "invalid"}}')
+        (self.root / damaged["id"] / "candidate_decisions.json").write_text("not json")
+        unreadable = make_project("Unreadable")
+        (self.root / unreadable["id"] / "project.json").write_text("not json")
+        legacy = make_project("Legacy")
+        legacy_path = self.root / legacy["id"] / "project.json"
+        legacy_metadata = json.loads(legacy_path.read_text())
+        legacy_metadata.pop("manifest_sha256")
+        legacy_path.write_text(json.dumps(legacy_metadata))
+
+        with patch("joblib.load", side_effect=AssertionError("Audit must not execute models")):
+            report = self.store.audit_projects()
+        self.assertEqual(report["summary"], {"total": 5, "failed": 2, "limited": 1, "verified": 2})
+        by_id = {project["id"]: project for project in report["projects"]}
+        self.assertEqual(by_id[healthy["id"]]["status"], "verified")
+        self.assertEqual(by_id[reviewed["id"]]["status"], "verified")
+        self.assertEqual(by_id[legacy["id"]]["status"], "limited")
+        self.assertEqual(by_id[damaged["id"]]["failed_count"], 2)
+        self.assertEqual({issue["item"] for issue in by_id[damaged["id"]]["problems"]},
+                         {"Human sample reviews", "Human candidate decisions"})
+        self.assertIsNone(by_id[unreadable["id"]]["task"])
+        self.assertEqual(by_id[unreadable["id"]]["problems"][0]["item"], "Project metadata")
+        self.assertEqual(report["projects"][0]["status"], "failed")
+
+        handler_type = _handler_class(self.root / "unused.json", [], None, None, self.store)
+        route = handler_type.__new__(handler_type)
+        route.path = "/api/projects/audit"
+        route.wfile = BytesIO()
+        route.send_response = MagicMock()
+        route.send_header = MagicMock()
+        route.end_headers = MagicMock()
+        route.do_GET()
+        route.send_response.assert_called_once_with(200)
+        self.assertEqual(json.loads(route.wfile.getvalue())["summary"], report["summary"])
+
     def test_review_board_summarizes_saved_candidates_without_loading_models(self):
         dummy = DummyClassifier(strategy="most_frequent").fit(self.features, self.labels)
         tree = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
@@ -1146,6 +1189,126 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertFalse(result["comparisons"]["lime"][1]["available"])
         with self.assertRaisesRegex(ValueError, "Tree SHAP"):
             self.store.add_versions(project["id"], [item], explanation_method="unknown")
+    def test_explanation_review_compares_arbitrary_versions_from_verified_cache(self):
+        frame = pd.DataFrame({"sample_id": [f"row-{i}" for i in range(8)],
+                              "a": [0, 1] * 4, "b": [1, 0] * 4,
+                              "c": [0, 0, 1, 1] * 2, "target": [0, 1] * 4})
+        features = frame[["a", "b", "c"]]
+        model = DecisionTreeClassifier(random_state=1).fit(features, frame["target"])
+        manifest = json.dumps({"task": "classification", "label_column": "target", "id_column": "sample_id",
+                               "feature_columns": ["a", "b", "c"], "trusted_model_files": True}).encode()
+        project = self.store.create_project(name="Rank review", task="classification",
+            dataset=("samples.csv", frame.to_csv(index=False).encode()), manifest=manifest,
+            model=("first.joblib", model_bytes(model)))
+        for name in ("middle.joblib", "latest.joblib"):
+            self.store.add_version(project["id"], (name, model_bytes(model)))
+
+        def summary(method, values):
+            return {"available": True, "method": method, "note": "Saved ranking.",
+                    "features": [{"feature": key, "importance": value} for key, value in values]}
+        rankings = [
+            summary("tree_shap", [("a", 3), ("b", 2), ("c", 1)]),
+            summary("tree_shap", [("b", 3), ("a", 2), ("c", 1)]),
+            summary("tree_shap", [("c", 3), ("b", 2), ("a", 1)]),
+        ]
+        limes = [summary("lime", [("a", 3), ("b", 2), ("c", 1)]) for _ in range(3)]
+        with patch("xai_regression.projects._tabular_shap_summary", side_effect=rankings), \
+             patch("xai_regression.projects._tabular_lime_summary", side_effect=limes):
+            self.store.explanation_timeline(project["id"])
+        with patch("xai_regression.projects.load_uploaded_model", side_effect=AssertionError("Cached review must not load models")):
+            review = self.store.explanation_review(project["id"], 2, 3, "tree_shap")
+        self.assertEqual((review["reference_version"], review["target_version"]), (2, 3))
+        self.assertEqual(review["comparison"]["rank_correlation"], -0.5)
+        self.assertEqual(review["feature_movements"][0]["feature"], "c")
+        self.assertEqual(review["feature_movements"][0]["rank_gain"], 2)
+        self.assertEqual(len(review["trend"]), 3)
+        self.assertEqual(review["trend"][1]["rank_correlation"], 1.0)
+        self.assertEqual(self.store.explanation_review(project["id"], 1, 3, "lime")["comparison"]["rank_correlation"], 1.0)
+        with self.assertRaisesRegex(ValueError, "two different"):
+            self.store.explanation_review(project["id"], 2, 2, "lime")
+        with self.assertRaisesRegex(ValueError, "available explanation method"):
+            self.store.explanation_review(project["id"], 1, 3, "permutation")
+
+        handler_type = _handler_class(self.root / "unused.json", [], None, None, self.store)
+        route = handler_type.__new__(handler_type)
+        route.path = f"/api/projects/{project['id']}/explanation-review?reference=2&target=3&method=tree_shap"
+        route.wfile = BytesIO()
+        route.send_response = MagicMock()
+        route.send_header = MagicMock()
+        route.end_headers = MagicMock()
+        route.do_GET()
+        route.send_response.assert_called_once_with(200)
+        self.assertEqual(json.loads(route.wfile.getvalue())["target_version"], 3)
+        invalid = handler_type.__new__(handler_type)
+        invalid.path = f"/api/projects/{project['id']}/explanation-review?reference=2&target=2&method=tree_shap"
+        invalid.wfile = BytesIO()
+        invalid.send_response = MagicMock()
+        invalid.send_header = MagicMock()
+        invalid.end_headers = MagicMock()
+        invalid.do_GET()
+        invalid.send_response.assert_called_once_with(400)
+
+    def test_explanation_cache_audit_rejects_tampering_and_refresh_repairs_it(self):
+        model = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Cache audit", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("tree.joblib", model_bytes(model)))
+        project_id = project["id"]
+        self.store.explanation_timeline(project_id)
+        with patch("xai_regression.projects.load_uploaded_model", side_effect=AssertionError("audit must not execute models")):
+            report = self.store.audit_project(project_id)
+        self.assertEqual(report["status"], "verified")
+        self.assertEqual([item["status"] for item in report["checks"] if "tabular explanations" in item["item"]], ["verified"])
+        path = self.store._directory(project_id) / "project.json"
+        metadata = json.loads(path.read_text())
+        metadata["versions"][0]["explanations"]["lime"]["features"][0]["importance"] += 1
+        path.write_text(json.dumps(metadata))
+        self.assertEqual(self.store.audit_project(project_id)["status"], "failed")
+        with self.assertRaisesRegex(ValueError, "Recompute saved explanations"):
+            self.store.explanation_timeline(project_id)
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            ProjectStore(self.root / "rejected").import_project(self.store.export_project(project_id))
+        repaired = self.store.explanation_timeline(project_id, refresh=True)
+        self.assertTrue(repaired["available"])
+        self.assertEqual(self.store.audit_project(project_id)["status"], "verified")
+
+    def test_legacy_explanation_cache_is_limited_but_readable(self):
+        model = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Older cache", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("tree.joblib", model_bytes(model)))
+        self.store.explanation_timeline(project["id"])
+        path = self.store._directory(project["id"]) / "project.json"
+        metadata = json.loads(path.read_text())
+        metadata["versions"][0].pop("explanation_sha256")
+        path.write_text(json.dumps(metadata))
+        self.assertEqual(self.store.audit_project(project["id"])["status"], "limited")
+        with patch("xai_regression.projects.load_uploaded_model", side_effect=AssertionError("legacy cache should be reused")):
+            self.assertTrue(self.store.explanation_timeline(project["id"])["available"])
+
+    def test_explanation_refresh_route_requires_trust_confirmation(self):
+        model = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        project = self.store.create_project(name="Refresh route", task="classification", dataset=self.dataset,
+            manifest=self.manifest, model=("tree.joblib", model_bytes(model)))
+        handler_type = _handler_class(self.root / "unused.json", [], None, None, self.store)
+
+        def post(confirmed):
+            payload = (b"--boundary\r\nContent-Disposition: form-data; name=\"confirm\"\r\n\r\n" +
+                       (b"on" if confirmed else b"off") + b"\r\n--boundary--\r\n")
+            route = handler_type.__new__(handler_type)
+            route.path = f"/api/projects/{project['id']}/explanations-refresh"
+            route.headers = {"Content-Length": str(len(payload)), "Content-Type": "multipart/form-data; boundary=boundary"}
+            route.rfile = BytesIO(payload)
+            route.wfile = BytesIO()
+            route.send_response = MagicMock()
+            route.send_header = MagicMock()
+            route.end_headers = MagicMock()
+            route.do_POST()
+            return route
+
+        rejected = post(False)
+        rejected.send_response.assert_called_once_with(400)
+        accepted = post(True)
+        accepted.send_response.assert_called_once_with(200)
+        self.assertTrue(json.loads(accepted.wfile.getvalue())["available"])
 
     def test_explanation_similarity_handles_reversed_and_tied_rankings(self):
         def summary(values):
@@ -1180,6 +1343,10 @@ class ProjectStoreTests(unittest.TestCase):
         from unittest.mock import patch
         with patch("joblib.load", side_effect=AssertionError("Cached explanations must not load models")):
             self.assertEqual(self.store.explanation_timeline(project["id"])["comparisons"], result["comparisons"])
+            review = self.store.explanation_review(project["id"], 2, 1, "permutation")
+        self.assertEqual(review["metric"], "mae")
+        self.assertGreater(review["metric_change"], 0)
+        self.assertEqual(review["reference_version"], 2)
         restored = ProjectStore(self.root / "restored-regression").import_project(self.store.export_project(project["id"]))
         self.assertEqual(restored["versions"][1]["explanations"], result["project"]["versions"][1]["explanations"])
         self.store.add_version(project["id"], ("v3.joblib", model_bytes(model)))
@@ -1218,6 +1385,27 @@ class ProjectStoreTests(unittest.TestCase):
         restored = ProjectStore(self.root / "restored").import_project(self.store.export_project(project["id"]))
         with patch("xai_regression.projects.load_uploaded_model", side_effect=AssertionError("backup should retain cache")):
             self.assertEqual(ProjectStore(self.root / "restored").explanation_timeline(restored["id"])["comparisons"], result["comparisons"])
+
+    def test_image_explanation_cache_rejects_bad_maps_and_refreshes(self):
+        model = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)
+        manifest = json.dumps({"task": "classification", "label_column": "target", "id_column": "sample_id", "feature_columns": ["x"], "image_shape": [1, 1], "trusted_model_files": True}).encode()
+        project = self.store.create_project(name="Image cache", task="classification", dataset=self.dataset,
+            manifest=manifest, model=("image.joblib", model_bytes(model)))
+        explanation = ([[[1.0]]] * 8, {"method": "tree_shap", "label": "Tree SHAP", "note": "Fixture"})
+        with patch("xai_regression.projects._model_explanations", return_value=explanation):
+            self.store.explanation_timeline(project["id"])
+        path = self.store._directory(project["id"]) / "project.json"
+        metadata = json.loads(path.read_text())
+        metadata["versions"][0]["image_explanations"]["maps"][0] = [[float("nan")]]
+        path.write_text(json.dumps(metadata))
+        self.assertEqual(self.store.audit_project(project["id"])["status"], "failed")
+        with self.assertRaisesRegex(ValueError, "Recompute saved explanations"):
+            self.store.explanation_timeline(project["id"])
+        with self.assertRaisesRegex(ValueError, "non-finite"):
+            ProjectStore(self.root / "rejected-image").import_project(self.store.export_project(project["id"]))
+        with patch("xai_regression.projects._model_explanations", return_value=explanation):
+            self.store.explanation_timeline(project["id"], refresh=True)
+        self.assertEqual(self.store.audit_project(project["id"])["status"], "verified")
 
     def test_image_explanation_timeline_does_not_compare_different_methods(self):
         model = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)

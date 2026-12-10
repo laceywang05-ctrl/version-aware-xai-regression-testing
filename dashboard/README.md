@@ -56,11 +56,21 @@ by Git. Later, choose the same project and upload one or more new trusted
 saved CSV before appending the batch; if one fails, none of that batch is saved.
 The total request size is limited to 200 MB by the local server.
 Restarting the local server preserves the project history.
+Expand **Check evidence across saved projects** to run an on-demand integrity
+check over every saved project. The board shows failed, limited and verified
+counts; filter by status or task, search names or IDs, and open a project's
+detailed checks. Download the full JSON or a CSV of the currently filtered
+rows. A damaged project's metadata is reported without stopping checks of the
+other projects. This board does not load or execute model files. Its result is
+a snapshot: run the checks again after changing saved files. API:
+`GET /api/projects/audit`.
 Expand **Check saved project evidence** for an on-demand audit of saved
 dataset, manifest, optional image ZIP, model bytes, and prediction snapshots.
 New projects include creation-time SHA-256 digests for all of these; legacy
 projects without a digest show limited verification. The audit also checks
 sample alignment and recomputes the headline metric from the saved rows.
+If present, human sample reviews and candidate decisions are checked for valid
+fields and version or sample references. Their authorship cannot be verified.
 It never loads model files or reruns predictions. Download the JSON audit to
 retain its detailed status. API: `GET /api/projects/{id}/audit`.
 Under **View results → Samples and errors**, open **One sample's history**
@@ -106,7 +116,7 @@ regression, a green or orange bar shows the magnitude of the MAE change on a
 shared scale. Higher accuracy and lower MAE are better; chart axes show the
 plotted range.
 For tabular projects, expand **How did feature explanations change across
-versions?** and click **Calculate and save explanation rankings**.
+versions?** and click **Calculate and save explanation history**.
 When creating a project or uploading new versions, choose **Auto**, **Tree SHAP**,
 or **LIME** for tabular classification. The choice is saved with each uploaded
 version. Auto calculates both methods where available; a specific choice
@@ -130,6 +140,16 @@ accuracy or MAE change, Spearman rank correlation across all features, and overl
 between the top five nonzero features. Tied importances receive tied ranks.
 Constant rankings have no defined correlation and show a dash. These values
 are descriptive and are not an automatic explanation-regression decision.
+The new **Inspect any two saved versions** view lets you choose a reference
+and target in either order. It shows the model metric difference, the selected
+method's rank correlation and top-five overlap, which features entered or left
+the top five, and the largest feature rank moves. A compact chart compares
+every saved version's feature ranking with the chosen reference. Positive rank
+gain means a feature moved toward rank 1. Switching versions reads the verified
+saved explanations and does not load or execute model files again. A missing
+method is shown as unavailable rather than silently replaced by another method.
+The selected pair's importance bars and full feature-rank changes can be
+downloaded as a CSV review.
 If a model does not support a method, the view shows why. For image
 classification projects with `image_shape`, the same panel calculates a
 fixed audit of up to 48 evenly spaced samples across saved versions. Select a target version to
@@ -143,6 +163,12 @@ The audit can be downloaded as CSV for all saved versions. It is descriptive
 and does not set a drift threshold. Regression additionally
 shows a baseline-versus-latest importance bar chart; negative importance can
 occur with sampling noise and is displayed numerically.
+Saved explanation results are included in project backups. The project evidence
+audit checks their structure, alignment, finite values and recorded SHA-256
+without executing models. Older results without a digest show limited
+verification. If a saved explanation cache is damaged, use **Recompute saved
+explanations** in the explanation panel; this loads the project's trusted local
+model files again and replaces the cache.
 Use **Download all feature ranks (CSV)** for every saved version's raw
 importance and rank; unavailable methods leave their cells empty.
 Expand **Step-by-step changes between versions** to compare each newly uploaded

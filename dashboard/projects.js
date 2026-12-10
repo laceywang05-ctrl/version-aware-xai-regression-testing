@@ -32,6 +32,15 @@
   const boardTask = document.querySelector("#project-board-task");
   const boardRefresh = document.querySelector("#project-board-refresh");
   const boardExport = document.querySelector("#project-board-export");
+  const auditBoardDetails = document.querySelector("#project-audit-board");
+  const auditBoardList = document.querySelector("#project-audit-board-list");
+  const auditBoardMessage = document.querySelector("#project-audit-board-message");
+  const auditBoardSearch = document.querySelector("#project-audit-board-search");
+  const auditBoardStatus = document.querySelector("#project-audit-board-status");
+  const auditBoardTask = document.querySelector("#project-audit-board-task");
+  const auditBoardRefresh = document.querySelector("#project-audit-board-refresh");
+  const auditBoardJson = document.querySelector("#project-audit-board-json");
+  const auditBoardCsv = document.querySelector("#project-audit-board-csv");
   const archivedNote = document.querySelector("#project-archived-note");
   const auditPanel = document.querySelector("#project-audit-panel");
   const auditContent = document.querySelector("#project-audit-content");
@@ -40,6 +49,8 @@
   let portfolioRequest = 0;
   let boardProjects = null;
   let boardRequest = 0;
+  let auditBoardReport = null;
+  let auditBoardRequest = 0;
   let historicalFiles = [];
   let newModelFiles = [];
   let decisionEvents = new AbortController();
@@ -353,6 +364,91 @@
     if (className) item.className = className;
     if (value !== undefined) item.textContent = value;
     return item;
+  }
+
+  function downloadAuditFile(contents, mime, filename) {
+    const url = URL.createObjectURL(new Blob([contents], { type: mime }));
+    const link = node("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function visibleAuditProjects() {
+    if (!auditBoardReport) return [];
+    const query = auditBoardSearch.value.trim().toLocaleLowerCase();
+    return auditBoardReport.projects.filter((project) =>
+      (!query || [project.name, project.id].some((value) => value.toLocaleLowerCase().includes(query))) &&
+      (!auditBoardTask.value || project.task === auditBoardTask.value) &&
+      (auditBoardStatus.value === "all" || auditBoardStatus.value === "attention" && project.status !== "verified" ||
+        project.status === auditBoardStatus.value));
+  }
+
+  function renderAuditBoard() {
+    if (!auditBoardReport) return;
+    const projects = visibleAuditProjects();
+    const counts = auditBoardReport.summary;
+    auditBoardMessage.textContent = `${counts.total} checked · ${counts.failed} failed · ${counts.limited} limited · ${counts.verified} verified. Checked ${new Date(auditBoardReport.checked_at).toLocaleString()}. ${auditBoardReport.note}`;
+    auditBoardList.replaceChildren();
+    auditBoardCsv.disabled = !projects.length;
+    if (!projects.length) {
+      auditBoardList.append(node("p", "table-note", counts.total ? "No projects match these filters." : "No saved projects yet."));
+      return;
+    }
+    for (const project of projects) {
+      const card = node("article", `project-audit-board-card project-audit-board-${project.status}`);
+      const heading = node("div", "project-board-head");
+      heading.append(node("strong", "", project.name), node("span", `project-audit-board-badge project-audit-board-badge-${project.status}`, project.status));
+      card.append(heading);
+      const facts = [project.task || "unreadable metadata", project.version_count == null ? "unknown versions" : `${project.version_count} saved versions`];
+      if (project.archived) facts.push("archived");
+      card.append(node("p", "project-portfolio-meta", facts.join(" · ")));
+      card.append(node("p", "table-note", `${project.failed_count} failed checks · ${project.legacy_count} older items without creation-time digests`));
+      if (project.problems.length) {
+        const issues = node("ul", "project-audit-board-problems");
+        project.problems.forEach((problem) => issues.append(node("li", "", `${problem.item}: ${problem.detail}`)));
+        if (project.additional_problem_count) issues.append(node("li", "", `Plus ${project.additional_problem_count} more failed checks. Open the project for details.`));
+        card.append(issues);
+      } else if (project.status === "limited") {
+        card.append(node("p", "table-note", "Saved files are readable, but older items have no upload-time digest."));
+      } else card.append(node("p", "table-note", "All saved evidence checks passed."));
+      if (project.task) {
+        const open = node("button", "secondary-action", "Open detailed checks →");
+        open.type = "button";
+        open.addEventListener("click", async () => {
+          open.disabled = true;
+          try {
+            picker.value = project.id;
+            renderProject(await request(`/api/projects/${encodeURIComponent(project.id)}`));
+            auditPanel.open = true;
+            auditPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+          } catch (error) { auditBoardMessage.textContent = error.message; }
+          finally { open.disabled = false; }
+        });
+        card.append(open);
+      }
+      auditBoardList.append(card);
+    }
+  }
+
+  async function refreshAuditBoard() {
+    const requestId = ++auditBoardRequest;
+    auditBoardMessage.textContent = "Checking saved project evidence…";
+    auditBoardRefresh.disabled = true;
+    try {
+      const report = await request("/api/projects/audit");
+      if (requestId !== auditBoardRequest) return;
+      auditBoardReport = report;
+      auditBoardJson.disabled = false;
+      renderAuditBoard();
+    } catch (error) {
+      if (requestId === auditBoardRequest) auditBoardMessage.textContent = error.message;
+    } finally {
+      if (requestId === auditBoardRequest) auditBoardRefresh.disabled = false;
+    }
   }
 
   function metric(version, task) {
@@ -730,7 +826,128 @@
     const selectedMethodNote = node("p", "table-note");
     container.append(selectedMethodNote);
     const body = node("div", "");
+    const review = node("section", "project-explanation-review");
+    const referencePicker = node("label", "project-class-picker", "Reference version");
+    const referenceSelect = node("select");
+    const targetPicker = node("label", "project-class-picker", "Compare with");
+    const targetSelect = node("select");
+    versions.forEach((version) => {
+      [referenceSelect, targetSelect].forEach((control) => {
+        const option = node("option", "", `V${version.number} · ${version.filename}`);
+        option.value = String(version.number);
+        control.append(option);
+      });
+    });
+    referenceSelect.value = String(result.baseline_version);
+    targetSelect.value = String(versions.at(-1).number);
+    referencePicker.append(referenceSelect);
+    targetPicker.append(targetSelect);
+    const reviewControls = node("div", "project-explanation-review-controls");
+    reviewControls.append(referencePicker, targetPicker);
+    const reviewBody = node("div");
+    review.append(node("h4", "", "Inspect any two saved versions"), reviewControls, reviewBody);
+    container.append(review);
     container.append(body);
+    let reviewRequest = 0;
+    const drawReview = async () => {
+      const current = ++reviewRequest;
+      reviewBody.replaceChildren(node("p", "table-note", "Checking saved explanation rankings…"));
+      if (versions.length < 2 || referenceSelect.value === targetSelect.value) {
+        reviewBody.replaceChildren(node("p", "table-note", "Choose two different versions."));
+        return;
+      }
+      try {
+        const params = new URLSearchParams({ reference: referenceSelect.value, target: targetSelect.value, method: select.value });
+        const evidence = await request(`/api/projects/${result.project.id}/explanation-review?${params}`);
+        if (current !== reviewRequest) return;
+        reviewBody.replaceChildren();
+        const comparison = evidence.comparison;
+        const metricChange = evidence.metric === "accuracy" ? evidence.metric_change * 100 : evidence.metric_change;
+        const metricText = `${metricChange > 0 ? "+" : ""}${metricChange.toFixed(evidence.metric === "accuracy" ? 1 : 3)} ${evidence.metric === "accuracy" ? "pp accuracy" : "MAE"}`;
+        const stat = node("div", "project-explanation-review-stats");
+        const tile = (label, value) => {
+          const block = node("div", "project-explanation-review-stat");
+          block.append(node("span", "", label), node("strong", "", value));
+          return block;
+        };
+        stat.append(tile("Model metric change", metricText));
+        stat.append(tile("Feature rank correlation", comparison.available && comparison.rank_correlation !== null ? comparison.rank_correlation.toFixed(2) : "—"));
+        stat.append(tile("Top-five features shared", comparison.available && comparison.top_feature_total !== null ? `${comparison.top_feature_overlap}/${comparison.top_feature_total}` : "—"));
+        reviewBody.append(stat);
+        if (!comparison.available) {
+          reviewBody.append(node("p", "table-note", comparison.reason));
+          return;
+        }
+        const topChange = node("p", "table-note", `Entered top five: ${evidence.entered_top_five.join(", ") || "none"}. Left top five: ${evidence.left_top_five.join(", ") || "none"}.`);
+        reviewBody.append(topChange);
+        const trend = node("div", "project-explanation-trend");
+        trend.append(node("h5", "", `Every version compared with V${evidence.reference_version}`));
+        evidence.trend.forEach((entry) => {
+          const line = node("div", "project-explanation-trend-row");
+          line.append(node("span", "", `V${entry.version}`));
+          const track = node("span", "project-explanation-trend-track");
+          const fill = node("span", "project-explanation-trend-fill");
+          fill.style.width = `${entry.available && entry.rank_correlation !== null ? Math.max(0, (entry.rank_correlation + 1) / 2 * 100) : 0}%`;
+          track.append(fill);
+          line.append(track, node("span", "", entry.available && entry.rank_correlation !== null ? entry.rank_correlation.toFixed(2) : "—"));
+          trend.append(line);
+        });
+        trend.append(node("p", "table-note", "Bar positions map rank correlation from −1 (empty) to +1 (full). A blank value means the comparison is unavailable or all importance values are tied."));
+        reviewBody.append(trend);
+        const featured = evidence.feature_movements.filter((item) => item.reference_rank <= 5 || item.target_rank <= 5)
+          .sort((a, b) => Math.min(a.reference_rank, a.target_rank) - Math.min(b.reference_rank, b.target_rank));
+        const maximum = Math.max(0, ...featured.flatMap((item) => [Math.abs(item.reference_importance), Math.abs(item.target_importance)]));
+        const chart = node("div", "project-importance-comparison");
+        chart.append(node("h5", "", "Top-feature importance for the selected pair"));
+        chart.append(node("p", "table-note", "Values are compared within the selected explanation method. Bars show magnitude; signed values remain visible for permutation importance."));
+        featured.forEach((item) => {
+          const feature = node("div", "project-importance-feature");
+          feature.append(node("strong", "", item.feature));
+          [[evidence.reference_version, item.reference_importance, "baseline"], [evidence.target_version, item.target_importance, "latest"]].forEach(([version, value, kind]) => {
+            const line = node("div", "project-importance-line");
+            const track = node("span", "project-importance-track");
+            const fill = node("span", `project-importance-fill ${kind}`);
+            fill.style.width = `${maximum > 0 ? Math.abs(value) / maximum * 100 : 0}%`;
+            track.append(fill);
+            line.append(node("span", "", `V${version}`), track, node("span", "", value.toFixed(3)));
+            feature.append(line);
+          });
+          chart.append(feature);
+        });
+        reviewBody.append(chart);
+        const movers = evidence.feature_movements.filter((item) => item.rank_gain !== 0).slice(0, 10);
+        const table = node("table", "comparison-table");
+        const header = node("tr");
+        ["Feature", `V${evidence.reference_version} rank`, `V${evidence.target_version} rank`, "Rank gain"].forEach((label) => header.append(node("th", "", label)));
+        table.append(header);
+        movers.forEach((item) => {
+          const row = node("tr");
+          row.append(node("td", "", item.feature), node("td", "", String(item.reference_rank)), node("td", "", String(item.target_rank)),
+            node("td", item.rank_gain > 0 ? "project-gain" : "project-loss", `${item.rank_gain > 0 ? "+" : ""}${item.rank_gain}`));
+          table.append(row);
+        });
+        const scroll = node("div", "table-scroll");
+        scroll.append(table);
+        reviewBody.append(node("h5", "", "Largest feature rank changes"), movers.length ? scroll : node("p", "table-note", "No feature ranks changed."), node("p", "table-note", evidence.note));
+        const exportButton = node("button", "secondary-action", "Download this version review (CSV)");
+        exportButton.type = "button";
+        exportButton.addEventListener("click", () => {
+          const cell = (value) => {
+            const raw = String(value ?? "");
+            const safe = /^[=+@-]/.test(raw.trimStart()) && !/^-?\d+(\.\d+)?$/.test(raw) ? `'${raw}` : raw;
+            return `"${safe.replaceAll('"', '""')}"`;
+          };
+          const rows = [["Method", "Reference version", "Target version", "Feature", "Reference rank", "Target rank", "Rank gain", "Reference importance", "Target importance"]];
+          evidence.feature_movements.forEach((item) => rows.push([evidence.method, evidence.reference_version, evidence.target_version,
+            item.feature, item.reference_rank, item.target_rank, item.rank_gain, item.reference_importance, item.target_importance]));
+          downloadAuditFile("\ufeff" + rows.map((row) => row.map(cell).join(",")).join("\r\n") + "\r\n", "text/csv;charset=utf-8",
+            `project-${result.project.id.slice(0, 8)}-${evidence.method}-v${evidence.reference_version}-v${evidence.target_version}.csv`);
+        });
+        reviewBody.append(exportButton);
+      } catch (error) {
+        if (current === reviewRequest) reviewBody.replaceChildren(node("p", "project-loss", `Could not review explanations: ${error.message}`));
+      }
+    };
     const draw = () => {
       body.replaceChildren();
       const method = select.value;
@@ -851,8 +1068,11 @@
       });
       body.append(exportButton);
     };
-    select.addEventListener("change", draw);
+    select.addEventListener("change", () => { draw(); drawReview(); });
+    referenceSelect.addEventListener("change", drawReview);
+    targetSelect.addEventListener("change", drawReview);
     draw();
+    if (versions.length > 1) drawReview();
   }
 
   function renderImageExplanationTimeline(container, result) {
@@ -2637,27 +2857,33 @@
     explanationReferenceStatus.setAttribute("role", "status");
     const explanationBody = node("div", "");
     const explanationButton = node("button", "secondary-action", "Calculate and save explanation history");
+    const refreshButton = node("button", "secondary-action", "Recompute saved explanations");
     explanationButton.type = "button";
+    refreshButton.type = "button";
     let explanationLoaded = false;
-    const loadExplanationHistory = async () => {
+    const loadExplanationHistory = async (refresh = false) => {
       explanationButton.disabled = true;
-      explanationBody.replaceChildren(node("p", "table-note", "Loading explanation history for the selected reference…"));
+      refreshButton.disabled = true;
+      explanationBody.replaceChildren(node("p", "table-note", refresh ? "Recomputing explanations from trusted saved models…" : "Loading explanation history for the selected reference…"));
       try {
-        const result = await request(`/api/projects/${project.id}/explanations`);
-        explanationBody.replaceChildren();
+        const form = new FormData();
+        if (refresh) form.set("confirm", "on");
+        const result = await request(`/api/projects/${project.id}/${refresh ? "explanations-refresh" : "explanations"}`,
+          refresh ? { method: "POST", body: form } : undefined);
         renderExplanationTimeline(explanationBody, result);
         explanationLoaded = true;
-        explanationButton.remove();
       } catch (error) {
         explanationBody.replaceChildren(node("p", "project-loss", `Could not calculate explanations: ${error.message}`));
         explanationLoaded = false;
-        explanationBody.append(explanationButton);
+      } finally {
         explanationButton.disabled = false;
+        refreshButton.disabled = false;
       }
     };
-    explanationButton.addEventListener("click", loadExplanationHistory);
-    explanations.append(node("p", "table-note", "Tabular projects compare feature rankings. Image classification projects compare up to 48 fixed sample maps across saved versions. Results are saved with this project and included in its backup; incompatible methods are marked unavailable."),
-      explanationReference, explanationReferenceStatus, explanationButton, explanationBody);
+    explanationButton.addEventListener("click", () => loadExplanationHistory());
+    refreshButton.addEventListener("click", () => loadExplanationHistory(true));
+    explanations.append(node("p", "table-note", "Tabular projects compare feature rankings. Image classification projects compare up to 48 fixed sample maps across saved versions. Results are saved with this project and included in its backup; incompatible methods are marked unavailable. Recompute loads trusted saved model files again and replaces the cached explanation results."),
+      explanationReference, explanationReferenceStatus, explanationButton, refreshButton, explanationBody);
     comparison.append(explanations);
     const baselinePanel = node("details", "project-baseline-panel project-baseline-versions-panel");
     baselinePanel.append(node("summary", "", "Compare later versions with one baseline"));
@@ -3115,6 +3341,30 @@
     if (!picker.value) { selected = null; detail.hidden = true; showPage("search"); return; }
     try { renderProject(await request(`/api/projects/${picker.value}`)); }
     catch (error) { message.textContent = error.message; }
+  });
+  auditBoardDetails.addEventListener("toggle", () => {
+    if (auditBoardDetails.open && auditBoardReport === null) refreshAuditBoard();
+  });
+  auditBoardRefresh.addEventListener("click", refreshAuditBoard);
+  [auditBoardSearch, auditBoardStatus, auditBoardTask].forEach((control) =>
+    control.addEventListener(control === auditBoardSearch ? "input" : "change", renderAuditBoard));
+  auditBoardJson.addEventListener("click", () => {
+    if (auditBoardReport) downloadAuditFile(JSON.stringify(auditBoardReport, null, 2), "application/json", "project-evidence-audit.json");
+  });
+  auditBoardCsv.addEventListener("click", () => {
+    if (!auditBoardReport) return;
+    const headers = ["Project ID", "Project", "Task", "Archived", "Saved versions", "Evidence status", "Failed checks", "Older unverified items", "Problems"];
+    const cell = (value) => {
+      const raw = String(value ?? "");
+      const safe = /^[=+@-]/.test(raw.trimStart()) && !/^-?\d+(\.\d+)?$/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replaceAll('"', '""')}"`;
+    };
+    const rows = visibleAuditProjects().map((project) => [project.id, project.name, project.task, project.archived,
+      project.version_count, project.status, project.failed_count, project.legacy_count,
+      [...project.problems.map((problem) => `${problem.item}: ${problem.detail}`),
+        ...(project.additional_problem_count ? [`${project.additional_problem_count} more failed checks`] : [])].join(" | ")]);
+    const csv = [headers, ...rows].map((row) => row.map(cell).join(",")).join("\r\n") + "\r\n";
+    downloadAuditFile("\ufeff" + csv, "text/csv;charset=utf-8", "project-evidence-audit-filtered.csv");
   });
   boardDetails.addEventListener("toggle", () => {
     if (boardDetails.open) refreshReviewBoard();

@@ -284,12 +284,18 @@ ZIP and restore it there as a separate project. The ZIP includes trusted model
 files, labelled data, images when supplied, and all saved version results; keep
 it private. Restoring requires confirming that its model files are trusted and
 is subject to the local 200 MB upload limit.
+Open **Check evidence across saved projects** for an on-demand integrity board
+over the saved workspaces. It isolates damaged projects, filters failed or
+limited checks, opens detailed findings, and exports full JSON or filtered CSV.
+The board does not load or run the models. Run it again after saved files change.
 Open **Check saved project evidence** to verify the stored dataset, manifest,
 optional images, each model file and each version's prediction snapshot. New
 projects record SHA-256 digests for these artifacts; older projects show
 **Limited verification** for files without creation-time digests. The check
 also verifies row alignment and recomputes the headline metric from saved
 predictions without loading model files. Download the audit JSON for a record.
+Saved human review notes and candidate decisions are also checked for valid
+structure and references when present; this does not verify their authorship.
 This is a local integrity check, not proof of artifact origin.
 Each version can have a short saved note describing the training or model change.
 Click **Compare saved versions** to compare the latest model with every earlier
@@ -383,11 +389,24 @@ for the same predicted class and the same explanation method; incompatible
 methods or missing maps show an availability reason. This small audit is
 descriptive, not an automatic drift verdict. The fixed-sample audit can be
 downloaded as CSV for every saved version.
+Saved explanation rankings and image maps are checked for dataset alignment,
+finite values, bounded image shapes, and a SHA-256 digest when one was recorded.
+The project evidence audit performs these checks without loading model files.
+Older caches without a creation-time digest remain readable but are marked
+limited. If a cache is damaged, the explanation panel reports the affected
+version; use **Recompute saved explanations** to replace it from trusted local
+model files. Recomputing loads those models and may take time. The digest helps
+detect accidental changes, but project metadata and cache live in the same
+local file, so it does not prove origin or detect coordinated edits.
 The panel reports each version's accuracy change (classification) or MAE
 change (regression), Spearman feature-rank correlation, and top-five positive
 feature overlap against the saved baseline. For regression it also charts the
 baseline and latest feature importances. A negative MAE change is an
 improvement; a negative permutation importance may reflect sampling noise.
+You can also select any two saved tabular versions to inspect their direct
+metric and feature-rank changes, plus a whole-timeline similarity chart against
+the chosen reference. This review reuses validated cached explanations after
+the first calculation, without loading model files again.
 Download all feature ranks and raw values as CSV from the same panel.
 These describe explanation changes; no automatic drift threshold is applied.
 Earlier one-off uploads were not saved and need their original files

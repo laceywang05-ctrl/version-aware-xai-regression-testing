@@ -195,6 +195,9 @@ def _handler_class(
             elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "candidate-decisions":
                 project_id = segments[2]
                 project_operation = "candidate-decisions"
+            elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "explanations-refresh":
+                project_id = segments[2]
+                project_operation = "explanations-refresh"
             elif len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] in {"rename", "archive", "delete", "restore"}:
                 project_id = segments[2]
                 project_operation = segments[3]
@@ -219,6 +222,11 @@ def _handler_class(
                     self.headers.get("Content-Type", ""),
                     self.rfile.read(length),
                 )
+                if project_operation == "explanations-refresh":
+                    if fields.get("confirm", ("", b""))[1] != b"on":
+                        raise ValueError("Confirm that saved local model files are trusted before recomputing explanations.")
+                    self._send_json(200, project_store.explanation_timeline(project_id, refresh=True))
+                    return
                 if project_operation == "rename":
                     if "name" not in fields:
                         raise ValueError("Provide a project name.")
@@ -429,6 +437,12 @@ def _handler_class(
                 except (OSError, ValueError) as error:
                     self._send_json(400, {"error": str(error)})
                 return
+            if route == PROJECTS_ROUTE + "/audit":
+                try:
+                    self._send_json(200, project_store.audit_projects())
+                except (OSError, ValueError) as error:
+                    self._send_json(400, {"error": str(error)})
+                return
             segments = route.strip("/").split("/")
             if len(segments) >= 3 and segments[:2] == ["api", "projects"]:
                 try:
@@ -457,6 +471,14 @@ def _handler_class(
                         return
                     elif len(segments) == 4 and segments[3] == "explanations":
                         result = project_store.explanation_timeline(segments[2])
+                    elif len(segments) == 4 and segments[3] == "explanation-review":
+                        parameters = parse_qs(parsed.query)
+                        reference = parameters.get("reference", [None])[0]
+                        target = parameters.get("target", [None])[0]
+                        method = parameters.get("method", [None])[0]
+                        if reference is None or target is None or method is None:
+                            raise ValueError("Choose a reference version, target version, and explanation method.")
+                        result = project_store.explanation_review(segments[2], int(reference), int(target), method)
                     elif len(segments) == 4 and segments[3] == "pair":
                         parameters = parse_qs(parsed.query)
                         earlier = parameters.get("against", [None])[0]
