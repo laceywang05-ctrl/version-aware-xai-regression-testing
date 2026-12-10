@@ -12,8 +12,10 @@ To run or deploy the interactive website, see
 [`docs/TEACHER_LOCAL_DEPLOYMENT.md`](docs/TEACHER_LOCAL_DEPLOYMENT.md).
 
 For a trusted local deployment with Docker Compose, run `docker compose up --build -d`
-and open <http://127.0.0.1:8000/>. The three grouped examples are imported on
-first startup and saved in a persistent volume. The upload backend is not safe
+and open <http://127.0.0.1:8000/>. A snapshot of the author's eight existing
+projects (61 saved versions) is imported on first startup and saved in a
+persistent volume. See [`examples/saved_projects/`](examples/saved_projects/README.md).
+The upload backend is not safe
 to expose to arbitrary public users because it loads `.joblib` files.
 
 An FYP project for detecting unexpected changes in model explanations across machine-learning model versions.

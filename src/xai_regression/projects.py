@@ -834,7 +834,9 @@ class ProjectStore:
                 try:
                     if features is None or not isinstance(rankings, dict) or not isinstance(digests, dict):
                         raise ValueError("Dataset or explanation cache cannot be validated.")
-                    methods = ("permutation",) if metadata["task"] == "regression" else ("tree_shap", "lime")
+                    selected = version.get("explanation_method", "auto")
+                    methods = (("permutation",) if metadata["task"] == "regression" else
+                               ("tree_shap", "lime") if selected == "auto" else (selected,))
                     if set(rankings) != set(methods) or set(digests) - set(methods):
                         raise ValueError("Saved explanation methods are incomplete or unexpected.")
                     digest_results = [_validate_tabular_explanation(
@@ -855,7 +857,9 @@ class ProjectStore:
                 try:
                     if ids is None or contract is None or not getattr(contract, "image_shape", None):
                         raise ValueError("Image dataset or manifest cannot be validated.")
-                    count = min(len(ids), 8)
+                    count = len(image_cache.get("sample_ids", [])) if isinstance(image_cache, dict) else 0
+                    if count not in {min(len(ids), 8), min(len(ids), 48)}:
+                        raise ValueError("Image explanation cache has an unsupported sample count.")
                     expected_ids = [ids[index] for index in np.linspace(0, len(ids) - 1, count, dtype=int)]
                     complete = _validate_image_explanation(image_cache, expected_ids, image_digest)
                 except (ValueError, TypeError, IndexError) as error:
@@ -1185,7 +1189,9 @@ class ProjectStore:
                     rankings = version.get("explanations", {})
                     digests = version.get("explanation_sha256", {})
                     if rankings or digests:
-                        methods = ("permutation",) if metadata["task"] == "regression" else ("tree_shap", "lime")
+                        selected = version.get("explanation_method", "auto")
+                        methods = (("permutation",) if metadata["task"] == "regression" else
+                                   ("tree_shap", "lime") if selected == "auto" else (selected,))
                         if not isinstance(rankings, dict) or not isinstance(digests, dict) or set(rankings) != set(methods) or set(digests) - set(methods):
                             raise ValueError(f"V{index} explanation cache is incomplete.")
                         for method in methods:
@@ -1197,7 +1203,10 @@ class ProjectStore:
                     if version.get("image_explanations") is not None or version.get("image_explanation_sha256") is not None:
                         if not getattr(contract, "image_shape", None):
                             raise ValueError(f"V{index} has image explanations without an image manifest.")
-                        count = min(len(ids), 8)
+                        image_cache = version.get("image_explanations")
+                        count = len(image_cache.get("sample_ids", [])) if isinstance(image_cache, dict) else 0
+                        if count not in {min(len(ids), 8), min(len(ids), 48)}:
+                            raise ValueError(f"V{index} image explanation cache has an unsupported sample count.")
                         expected_ids = [ids[position] for position in np.linspace(0, len(ids) - 1, count, dtype=int)]
                         _validate_image_explanation(version.get("image_explanations"), expected_ids,
                                                     version.get("image_explanation_sha256"))

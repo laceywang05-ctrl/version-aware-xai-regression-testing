@@ -1187,8 +1187,13 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(set(second["explanations"]), {"lime"})
         self.assertFalse(result["comparisons"]["tree_shap"][1]["available"])
         self.assertFalse(result["comparisons"]["lime"][1]["available"])
+        self.assertEqual(self.store.audit_project(project["id"])["failed_count"], 0)
+        restored_store = ProjectStore(self.root / "selected-method-restore")
+        restored = restored_store.import_project(self.store.export_project(project["id"]))
+        self.assertEqual(restored_store.audit_project(restored["id"])["failed_count"], 0)
         with self.assertRaisesRegex(ValueError, "Tree SHAP"):
             self.store.add_versions(project["id"], [item], explanation_method="unknown")
+
     def test_explanation_review_compares_arbitrary_versions_from_verified_cache(self):
         frame = pd.DataFrame({"sample_id": [f"row-{i}" for i in range(8)],
                               "a": [0, 1] * 4, "b": [1, 0] * 4,
@@ -1385,6 +1390,27 @@ class ProjectStoreTests(unittest.TestCase):
         restored = ProjectStore(self.root / "restored").import_project(self.store.export_project(project["id"]))
         with patch("xai_regression.projects.load_uploaded_model", side_effect=AssertionError("backup should retain cache")):
             self.assertEqual(ProjectStore(self.root / "restored").explanation_timeline(restored["id"])["comparisons"], result["comparisons"])
+
+    def test_48_sample_image_explanation_backup_can_be_audited_and_restored(self):
+        frame = pd.DataFrame({"sample_id": [f"image-{index}" for index in range(48)],
+                              "x": [index % 2 for index in range(48)],
+                              "target": [index % 2 for index in range(48)]})
+        manifest = json.dumps({"task": "classification", "label_column": "target",
+                               "id_column": "sample_id", "feature_columns": ["x"],
+                               "image_shape": [1, 1], "trusted_model_files": True}).encode()
+        model = DecisionTreeClassifier(random_state=1).fit(frame[["x"]], frame["target"])
+        project = self.store.create_project(name="48 image maps", task="classification",
+            dataset=("samples.csv", frame.to_csv(index=False).encode()),
+            manifest=manifest, model=("model.joblib", model_bytes(model)))
+        explanation = ([[[1.0]]] * 48,
+                       {"method": "tree_shap", "label": "Tree SHAP", "note": "Fixture"})
+        with patch("xai_regression.projects._model_explanations", return_value=explanation):
+            result = self.store.explanation_timeline(project["id"])
+        self.assertEqual(len(result["sample_ids"]), 48)
+        self.assertEqual(self.store.audit_project(project["id"])["failed_count"], 0)
+        restored_store = ProjectStore(self.root / "restored-48")
+        restored = restored_store.import_project(self.store.export_project(project["id"]))
+        self.assertEqual(restored_store.audit_project(restored["id"])["failed_count"], 0)
 
     def test_image_explanation_cache_rejects_bad_maps_and_refreshes(self):
         model = DecisionTreeClassifier(random_state=1).fit(self.features, self.labels)

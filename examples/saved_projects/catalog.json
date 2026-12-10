@@ -1,0 +1,76 @@
+{
+  "projects": [
+    {
+      "file": "9ca8f1b119b94c40b315c1e1bc861c34.zip",
+      "source_id": "9ca8f1b119b94c40b315c1e1bc861c34",
+      "name": "progressive_digits_cnn_evolution",
+      "task": "classification",
+      "versions": 8,
+      "samples": 180,
+      "sha256": "fb70d3d6958f8a27cc5726d5ca1d3923224c3ec4c039f96063d5b9c98749efed"
+    },
+    {
+      "file": "c95823c9f66f431586d0fb371ab0b313.zip",
+      "source_id": "c95823c9f66f431586d0fb371ab0b313",
+      "name": "progressive_digits_cnn_evolution",
+      "task": "classification",
+      "versions": 9,
+      "samples": 180,
+      "sha256": "7803445f864d0f48058f2a792097967aa266552f8dd1c6879f1b29368bb6c957"
+    },
+    {
+      "file": "3c2ef54539664ce8a46b2d13bb4cfa2b.zip",
+      "source_id": "3c2ef54539664ce8a46b2d13bb4cfa2b",
+      "name": "CIFAR-10 CNN Grad-CAM demo",
+      "task": "classification",
+      "versions": 2,
+      "samples": 1000,
+      "sha256": "e44bf45655f1e0fa8c55dc96df315cf49af52d7587c5a6468831439887ef0943"
+    },
+    {
+      "file": "c4e99d34cea14df4aaf0ab9ba9389452.zip",
+      "source_id": "c4e99d34cea14df4aaf0ab9ba9389452",
+      "name": "CIFAR-10 CNN checkpoint study (9 models)",
+      "task": "classification",
+      "versions": 9,
+      "samples": 1000,
+      "sha256": "0527486f4879fe230b927d6980054cba4f7dc98b5c6df104ddc919cc3707fbba"
+    },
+    {
+      "file": "8404717819b445cbb040ce9ec7422c23.zip",
+      "source_id": "8404717819b445cbb040ce9ec7422c23",
+      "name": "Breast cancer tree model timeline (SHAP + LIME)",
+      "task": "classification",
+      "versions": 9,
+      "samples": 171,
+      "sha256": "14060c5489cc8944773ebf896ed8a2761ecde44d34a3f34547f02f2f5a1d0085"
+    },
+    {
+      "file": "0eab03785c1545f88e0e01113cb04db5.zip",
+      "source_id": "0eab03785c1545f88e0e01113cb04db5",
+      "name": "Friedman nonlinear regression timeline (9 versions)",
+      "task": "regression",
+      "versions": 9,
+      "samples": 300,
+      "sha256": "f2fe25da0199ea03f98c397ee91141b846417a629fa288276a6d53aa1e64c610"
+    },
+    {
+      "file": "81ca796d55d54d5dbaf18740401dd911.zip",
+      "source_id": "81ca796d55d54d5dbaf18740401dd911",
+      "name": "Wine multiclass logistic timeline (LIME)",
+      "task": "classification",
+      "versions": 6,
+      "samples": 54,
+      "sha256": "777e0f1fd622906554c6bbb9e120ba7d897a21ecb41bf13e1b9b0844e3359786"
+    },
+    {
+      "file": "ce9b8f3313ff4fbd88dc5a13e67bc714.zip",
+      "source_id": "ce9b8f3313ff4fbd88dc5a13e67bc714",
+      "name": "Official MNIST CNN evolution (9 versions, 20 epochs)",
+      "task": "classification",
+      "versions": 9,
+      "samples": 10000,
+      "sha256": "99b515928a96e6cc4fc8977e48cbf47c76466a9f7bd04755e871153e8b287be6"
+    }
+  ]
+}

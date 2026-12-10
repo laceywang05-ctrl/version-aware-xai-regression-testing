@@ -15,7 +15,7 @@ COPY src ./src
 RUN python -m pip install --no-cache-dir -e .
 COPY dashboard ./dashboard
 COPY examples ./examples
-COPY scripts/load_example_projects.py scripts/start_dashboard.sh ./scripts/
+COPY scripts/load_saved_projects.py scripts/load_example_projects.py scripts/start_dashboard.sh ./scripts/
 RUN mkdir -p artifacts/projects /tmp/xai-matplotlib-cache \
     && chown -R 10001:10001 /app/artifacts /tmp/xai-matplotlib-cache
 

@@ -1,0 +1,47 @@
+name: Deployment smoke test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - compose.yaml
+      - .dockerignore
+      - scripts/load_saved_projects.py
+      - scripts/start_dashboard.sh
+      - examples/saved_projects/**
+      - src/**
+  pull_request:
+    paths:
+      - Dockerfile
+      - compose.yaml
+      - .dockerignore
+      - scripts/load_saved_projects.py
+      - scripts/start_dashboard.sh
+      - examples/saved_projects/**
+      - src/**
+  workflow_dispatch:
+
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start the dashboard
+        run: docker compose up --build -d
+      - name: Verify the website and saved projects
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8000/ -o /tmp/dashboard-home.html; then
+              break
+            fi
+            sleep 3
+          done
+          grep -q 'XAI Regression Monitor' /tmp/dashboard-home.html
+          docker compose exec -T dashboard python -c "from xai_regression.projects import ProjectStore; p=ProjectStore('/app/artifacts/projects').list_projects(); assert len(p) == 8, len(p); assert sum(len(x['versions']) for x in p) == 61"
+          docker compose restart dashboard
+          docker compose exec -T dashboard python -c "from xai_regression.projects import ProjectStore; p=ProjectStore('/app/artifacts/projects').list_projects(); assert len(p) == 8, len(p)"
+      - name: Show logs if deployment fails
+        if: failure()
+        run: docker compose logs dashboard
